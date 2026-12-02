@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { AttributionControl, MapContainer, TileLayer, Marker, ZoomControl, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -59,178 +59,134 @@ function MapFlyController({ targetCoord }) {
   return null;
 }
 
-// One cached icon per status. Creating a new L.divIcon on every render made
-// react-leaflet call marker.setIcon(), which rebuilt the pin's DOM several times
-// a second and swallowed clicks (mousedown/mouseup landed on different elements).
 const plantIconCache = {};
 const getPlantIcon = (status = 'online') =>
   (plantIconCache[status] ??= createPlantIcon(status));
 
-// Memoized marker: re-renders only when its own position/status/name changes,
-// and keeps stable eventHandlers so Leaflet doesn't re-bind click listeners.
+const STATUS_Z = { fault: 3000, warning: 2000, online: 1000, offline: 0 };
 const PlantMarker = React.memo(function PlantMarker({ id, coords, status, name, onSelect }) {
   const eventHandlers = useMemo(
     () => ({ click: () => onSelect(id, coords) }),
     [id, coords, onSelect]
   );
   return (
-    <Marker position={coords} icon={getPlantIcon(status)} title={name} eventHandlers={eventHandlers} />
+    <Marker
+      position={coords}
+      icon={getPlantIcon(status)}
+      title={name}
+      zIndexOffset={STATUS_Z[status] ?? 0}
+      eventHandlers={eventHandlers}
+    />
   );
 });
 
-// ---- Pin clustering -------------------------------------------------------
-// Pins closer than CLUSTER_RADIUS_PX on screen are drawn as one numbered bubble
-// so they don't overlap. Clicking the bubble zooms in until the pins separate.
-// From CLUSTER_OFF_ZOOM onwards every plant is always drawn as its own pin.
-const CLUSTER_RADIUS_PX = 40;
-const CLUSTER_OFF_ZOOM = 15;
 
-// Bubble colour = most serious status inside it
-const STATUS_RANK = { fault: 3, warning: 2, online: 1, offline: 0 };
-const STATUS_COLORS = { fault: '#EF4444', warning: '#F59E0B', online: '#10B981', offline: '#64748B' };
+const PIN_W = 22;
+const PIN_H = 32;
+const HALO_SIZE = 34;
 
-const clusterIconCache = {};
-const getClusterIcon = (status, count) =>
-  (clusterIconCache[`${status}-${count}`] ??= L.divIcon({
-    className: 'custom-plant-pin-marker',
-    html: `
-      <div class="${status === 'fault' ? 'pin-blink-fault' : status === 'warning' ? 'pin-blink-warning' : ''}"
-           style="width:34px;height:34px;border-radius:9999px;background:${STATUS_COLORS[status] || STATUS_COLORS.offline};
-                  border:3px solid #FFFFFF;box-shadow:0 4px 12px rgba(0,0,0,0.3);color:#FFFFFF;
-                  display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;cursor:pointer;">
-        ${count}
-      </div>`,
-    iconSize: [34, 34],
-    iconAnchor: [17, 17],
-  }));
+const PIN_STYLES = {
+  online: { fill: '#10B981', glow: 'rgba(16,185,129,0.55)' },
+  warning: { fill: '#F59E0B', glow: 'rgba(245,158,11,0.7)', halo: 'rgba(245,158,11,0.35)' },
+  fault: { fill: '#EF4444', glow: 'rgba(239,68,68,0.8)', halo: 'rgba(239,68,68,0.35)' },
+  offline: { fill: '#64748B', glow: 'rgba(100,116,139,0.3)' },
+};
 
-const ClusterMarker = React.memo(function ClusterMarker({ center, bounds, status, count, title }) {
-  const map = useMap();
-  const eventHandlers = useMemo(
-    () => ({
-      click: () => {
-        map.flyToBounds(bounds, {
-          padding: [80, 80],
-          maxZoom: CLUSTER_OFF_ZOOM,
-          duration: 0.8,
-        });
-      },
-    }),
-    [map, bounds]
-  );
-  return (
-    <Marker position={center} icon={getClusterIcon(status, count)} title={title} eventHandlers={eventHandlers} />
-  );
-});
-
-function ClusteredPlantMarkers({ plants, onSelect }) {
-  const map = useMap();
-  const [zoom, setZoom] = useState(() => map.getZoom());
-
-  useEffect(() => {
-    const onZoom = () => setZoom(map.getZoom());
-    map.on('zoomend', onZoom);
-    return () => map.off('zoomend', onZoom);
-  }, [map]);
-
-  const groups = useMemo(() => {
-    const valid = plants.filter(
-      (p) => Array.isArray(p.coords) && p.coords.length === 2 && p.coords.every(Number.isFinite)
-    );
-    if (zoom >= CLUSTER_OFF_ZOOM) return valid.map((p) => [p]);
-
-    // Greedy grouping in screen pixels at the current zoom
-    const result = [];
-    for (const plant of valid) {
-      const pt = map.project(plant.coords, zoom);
-      const group = result.find((g) => g.pt.distanceTo(pt) <= CLUSTER_RADIUS_PX);
-      if (group) group.plants.push(plant);
-      else result.push({ pt, plants: [plant] });
-    }
-    return result.map((g) => g.plants);
-  }, [plants, zoom, map]);
-
-  return groups.map((group) => {
-    if (group.length === 1) {
-      const plant = group[0];
-      return (
-        <PlantMarker
-          key={plant.id}
-          id={plant.id}
-          coords={plant.coords}
-          status={plant.status}
-          name={plant.name}
-          onSelect={onSelect}
-        />
-      );
-    }
-    return <PlantClusterGroup key={`cluster-${group.map((p) => p.id).join('-')}`} group={group} />;
-  });
-}
-
-function PlantClusterGroup({ group }) {
-  const ids = group.map((p) => p.id).join('-');
-  const coordsKey = group.map((p) => p.coords.join(',')).join('|');
-  // Recompute geometry only when membership/positions change, so the
-  // bubble's click handler stays stable across the 1s status refresh.
-  const { center, bounds } = useMemo(() => {
-    const b = L.latLngBounds(group.map((p) => p.coords));
-    return { center: b.getCenter(), bounds: b };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids, coordsKey]);
-  const status = group.reduce(
-    (worst, p) => ((STATUS_RANK[p.status] ?? 0) > (STATUS_RANK[worst] ?? 0) ? p.status : worst),
-    'offline'
-  );
-  const title = group.map((p) => `${p.name} (${p.status})`).join('\n');
-  return <ClusterMarker center={center} bounds={bounds} status={status} count={group.length} title={title} />;
-}
-
-// Enhanced High-Contrast IIoT Pins (Online: Emerald, Fault: Pulsing Amber-Red, Offline: Slate)
 const createPlantIcon = (status = 'online') => {
-  const width = 22;
-  const height = 32;
-  const isOnline = status === 'online';
-  const isFault = status === 'fault';
-  const isWarning = status === 'warning';
-
-  const fillColor = isOnline ? '#10B981' : isFault ? '#EF4444' : isWarning ? '#F59E0B' : '#64748B';
-  const pingColor = isOnline ? '#10B981' : isFault ? '#F43F5E' : isWarning ? '#FBBF24' : '#94A3B8';
-  const glowShadow = isOnline
-    ? 'rgba(16, 185, 129, 0.6)'
-    : isFault
-    ? 'rgba(239, 68, 68, 0.8)'
-    : isWarning
-    ? 'rgba(245, 158, 11, 0.7)'
-    : 'rgba(100, 116, 139, 0.3)';
-
+  const st = PIN_STYLES[status] || PIN_STYLES.offline;
+  const blink = status === 'fault' ? 'pin-blink-fault' : status === 'warning' ? 'pin-blink-warning' : '';
+  // Halo sits around the pin's tip (the real location point)
+  const halo = st.halo
+    ? `<span class="plant-pin-halo ${blink}"
+             style="width:${HALO_SIZE}px;height:${HALO_SIZE}px;left:${(PIN_W - HALO_SIZE) / 2}px;top:${PIN_H - HALO_SIZE / 2}px;
+                    background: radial-gradient(circle, ${st.halo} 0%, ${st.halo} 40%, transparent 70%);"></span>`
+    : '';
   return L.divIcon({
     className: 'custom-plant-pin-marker',
     html: `
-      <div class="relative flex flex-col items-center cursor-pointer group">
-        <!-- Live status radar ping ripple -->
-        <span class="absolute -bottom-1 w-6 h-2 rounded-full ${isFault ? 'animate-ping' : 'animate-pulse'}" style="background-color: ${pingColor}; opacity: 0.6;"></span>
-        <span class="absolute -bottom-0.5 w-4 h-1 rounded-full bg-black/40 blur-[1px]"></span>
-        
-        <div class="relative transition-all duration-200 group-hover:-translate-y-1.5 group-hover:scale-115 ${isFault ? 'pin-blink-fault' : isWarning ? 'pin-blink-warning' : ''}" style="filter: drop-shadow(0 6px 12px ${glowShadow});">
-          <svg width="${width}" height="${height}" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M17 1C8.163 1 1 8.163 1 17C1 28.5 17 41 17 41C17 41 33 28.5 33 17C33 8.163 25.837 1 17 1Z" fill="${fillColor}" stroke="#FFFFFF" stroke-width="2.5"/>
+      <div class="plant-pin-wrap" style="width:${PIN_W}px;height:${PIN_H}px;">
+        ${halo}
+        <div class="plant-pin ${blink}" style="filter: drop-shadow(0 4px 8px ${st.glow});">
+          <svg width="${PIN_W}" height="${PIN_H}" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M17 1C8.163 1 1 8.163 1 17C1 28.5 17 41 17 41C17 41 33 28.5 33 17C33 8.163 25.837 1 17 1Z" fill="${st.fill}" stroke="#FFFFFF" stroke-width="2.5"/>
             <circle cx="17" cy="16" r="6" fill="#FFFFFF"/>
-            <circle cx="17" cy="16" r="3.2" fill="${fillColor}"/>
+            <circle cx="17" cy="16" r="3.2" fill="${st.fill}"/>
           </svg>
         </div>
-      </div>
-    `,
-    iconSize: [width, height],
-    iconAnchor: [width / 2, height],
-    popupAnchor: [0, -height],
+      </div>`,
+    iconSize: [PIN_W, PIN_H],
+    iconAnchor: [PIN_W / 2, PIN_H], // tip of the pin = plant location
+    popupAnchor: [0, -PIN_H],
   });
 };
 
 const EMPTY_PLANTS = [];
 
-const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
+const STATUS_PILL_LABELS = {
+  ALL: 'All',
+  ONLINE: 'Online',
+  FAULT: 'Fault',
+  WARNING: 'Warning',
+  OFFLINE: 'Offline',
+};
+
+const STATUS_DOT_CLASS = {
+  online: 'bg-emerald-500',
+  fault: 'bg-rose-500',
+  warning: 'bg-amber-500',
+  offline: 'bg-slate-400',
+};
+
+
+function PlantPickItem({ plant, active, onPick, onHover }) {
+  return (
+    <button
+      type="button"
+      // mousedown would blur the search input and close its list before the click lands
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onPick(plant)}
+      onMouseEnter={onHover}
+      className={`w-full text-left px-4 py-2 flex items-center gap-3 cursor-pointer ${
+        active ? 'bg-[#E8E1F4]' : 'hover:bg-[#E8E1F4]/60'
+      }`}
+    >
+      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${STATUS_DOT_CLASS[plant.status] || STATUS_DOT_CLASS.offline}`} />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold text-[#494354] truncate">{plant.name}</span>
+        <span className="block text-[11px] text-[#716B7A] truncate">
+          {[plant.location, plant.code].filter(Boolean).join(' · ')}
+        </span>
+      </span>
+      {!plant.coords && <span className="shrink-0 text-[10px] font-semibold text-[#716B7A]">No pin</span>}
+    </button>
+  );
+}
+
+const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+  const [statusListOpen, setStatusListOpen] = useState(false);
+
+  // The device strip under the pills stays open while the user works with the map or the
+  // detail card; clicking the active pill again closes it.
+  // The detail card is placed just below the top-right panel (search + pills + device strip),
+  // so the strip never covers the card.
+  const topRightRef = useRef(null);
+  const [cardTop, setCardTop] = useState(112);
+  useEffect(() => {
+    const el = topRightRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => setCardTop(Math.round(el.getBoundingClientRect().bottom + 12));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
   const [selectedId, setSelectedId] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ONLINE' | 'FAULT' | 'WARNING' | 'OFFLINE'
   const [flyCoord, setFlyCoord] = useState(null);
@@ -242,20 +198,10 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
     const fault = plantList.filter((p) => p.status === 'fault').length;
     const warning = plantList.filter((p) => p.status === 'warning').length;
     const offline = plantList.filter((p) => p.status === 'offline').length;
-
-    // Calculate total output across online plants (MW)
-    const totalMW = plantList.reduce((acc, p) => {
-      const mw = parseFloat(p.telemetry?.power || '0');
-      return acc + (isNaN(mw) ? 0 : mw);
-    }, 0);
-
-    // System health / uptime percentage
-    const healthPercent = total > 0 ? (((total - fault) / total) * 100).toFixed(1) : '100.0';
-
-    return { total, online, fault, warning, offline, totalMW: totalMW.toFixed(0) || '163', healthPercent };
+    return { total, online, fault, warning, offline };
   }, [plantList]);
 
-  // Plant for the bottom alert ticker: faults first, then warnings
+
   const activeFaultPlant = useMemo(() => {
     return (
       plantList.find((p) => p.status === 'fault') ||
@@ -267,23 +213,34 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
   const tickerCount = tickerIsWarning ? counts.warning : counts.fault;
   const tickerLabel = tickerIsWarning ? 'Warning' : 'Fault';
 
-  // Filter plants based on search query and status filter
+
   const filteredPlants = useMemo(() => {
     return plantList.filter((plant) => {
-      const matchesSearch =
-        plant.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        plant.location?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        plant.code?.toLowerCase().includes(searchQuery.toLowerCase());
-
-      if (!matchesSearch) return false;
-
       if (statusFilter === 'ONLINE') return plant.status === 'online';
       if (statusFilter === 'FAULT') return plant.status === 'fault';
       if (statusFilter === 'WARNING') return plant.status === 'warning';
       if (statusFilter === 'OFFLINE') return plant.status === 'offline';
       return true;
     });
-  }, [plantList, searchQuery, statusFilter]);
+  }, [plantList, statusFilter]);
+
+
+  const searchSuggestions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return plantList
+      .filter((plant) =>
+        [plant.name, plant.location, plant.code, plant.mqttTopic].some((field) =>
+          field?.toLowerCase().includes(q)
+        )
+      )
+      .sort((a, b) => {
+        const aStarts = a.name?.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.name?.toLowerCase().startsWith(q) ? 0 : 1;
+        return aStarts - bStarts || (a.name || '').localeCompare(b.name || '');
+      })
+      .slice(0, 8);
+  }, [plantList, searchQuery]);
 
   const selectedPlant = plantList.find((plant) => plant.id === selectedId) || null;
 
@@ -291,6 +248,53 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
     setSelectedId(id);
     setFlyCoord(coords);
   }, []);
+
+
+  const handleSuggestionSelect = (plant) => {
+    setSearchQuery(plant.name || '');
+    setSuggestionsOpen(false);
+    setActiveSuggestion(-1);
+
+    if (!filteredPlants.some((p) => p.id === plant.id)) setStatusFilter('ALL');
+    setSelectedId(plant.id);
+    if (plant.coords) setFlyCoord(plant.coords);
+  };
+
+
+  const handlePillClick = (filter) => {
+    if (filter === statusFilter) {
+      setStatusListOpen((open) => !open);
+    } else {
+      setStatusFilter(filter);
+      setStatusListOpen(true);
+    }
+  };
+
+  const handleStatusListSelect = (plant) => {
+    setSelectedId(plant.id);
+    if (plant.coords) setFlyCoord(plant.coords);
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      setSuggestionsOpen(false);
+      setActiveSuggestion(-1);
+      return;
+    }
+    if (!searchSuggestions.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSuggestionsOpen(true);
+      setActiveSuggestion((i) => (i + 1) % searchSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSuggestionsOpen(true);
+      setActiveSuggestion((i) => (i <= 0 ? searchSuggestions.length - 1 : i - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSuggestionSelect(searchSuggestions[Math.max(0, activeSuggestion)]);
+    }
+  };
 
   const handleAlertClick = (faultPlant) => {
     if (faultPlant && faultPlant.coords) {
@@ -310,7 +314,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
         }
         /* Muted grayscale filter to make standard OpenStreetMap elegant and low-contrast so green/red pins stand out */
         .industrial-muted-tiles .leaflet-tile {
-          filter: hue-rotate(95%) contrast(80%) brightness(82%);
+          filter: brightness(55%) saturate(75%) contrast(125%) hue-rotate(25deg);
         }
         .dashboard-map .leaflet-control-attribution {
           background: rgba(255, 249, 236, 0.9);
@@ -325,6 +329,20 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
         /* Soft blink for fault / warning pins: the pin only dims slightly
            (opacity 1 -> 0.6) so its red / amber colour stays visible.
            Fault blinks a little faster than warning. */
+        /* Status pin markers */
+        .custom-plant-pin-marker { background: transparent; border: none; }
+        .plant-pin-wrap { position: relative; cursor: pointer; }
+        .plant-pin {
+          position: relative;
+          transform-origin: 50% 100%;
+          transition: transform 150ms ease;
+        }
+        .plant-pin-wrap:hover .plant-pin { transform: translateY(-3px) scale(1.15); }
+        .plant-pin-halo {
+          position: absolute;
+          border-radius: 9999px;
+          pointer-events: none;
+        }
         @keyframes pin-blink {
           0%, 100% { opacity: 1; }
           70% { opacity: 0.7; }
@@ -339,7 +357,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
 
       {/* Floating Top Bar (Controls, Stats, Search & Filter Pills) */}
       <div className="absolute top-5 left-6 right-6 z-[1000] flex flex-col md:flex-row items-stretch md:items-start justify-between gap-4 pointer-events-none">
-        
+
         {/* 1. TOP-LEFT KPI CARD (Fixed Labels & Logical Hierarchy) */}
         <div className="pointer-events-auto bg-[#FFF9EC]/95 backdrop-blur-md border border-[#D5DDCB] shadow-xl rounded-2xl px-5 py-3.5 flex flex-wrap items-center gap-6">
           <div className="flex items-center gap-3">
@@ -360,7 +378,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
                 <span className="text-base font-extrabold text-amber-600 tracking-tight">{counts.warning} Alert</span>
               </div>
             )}
-           
+
             {counts.fault > 0 && (
               <div className="hidden sm:block">
                 <span className="text-[10px] font-bold text-rose-600 uppercase tracking-wider block">Faults</span>
@@ -371,25 +389,14 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
         </div>
 
         {/* TOP-RIGHT: Search Bar & 5. Filter Pills */}
-        <div className="pointer-events-auto flex flex-col items-end gap-2 w-full md:w-auto">
-          {/* Search Input Box */}
-          <div className="bg-[#FFF9EC]/95 backdrop-blur-md border border-[#D5DDCB] shadow-xl rounded-2xl px-4 py-2.5 flex items-center gap-3 w-full">
-            <LuSearch className="w-4 h-4 text-[#716B7A]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search plant, PLC or location..."
-              className="w-full bg-transparent text-sm text-[#494354] placeholder-[#716B7A] focus:outline-none font-medium"
-            />
-          </div>
-
-          {/* 5. Filter Chips / Pills */}
-          <div className="bg-[#FFF9EC]/90 backdrop-blur-md border border-[#D5DDCB] shadow-md rounded-xl p-1 flex items-center gap-1">
+        <div ref={topRightRef} className="pointer-events-auto flex flex-col items-end gap-2 w-full md:w-auto">
+          {/* 5. Filter Chips / Pills: click filters the map and lists the devices in that status */}
+          <div className="bg-[#FFF9EC]/90 backdrop-blur-md border border-[#D5DDCB] shadow-md rounded-xl flex flex-col">
+          <div className="p-1 flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setStatusFilter('ALL')}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+              onClick={() => handlePillClick('ALL')}
+              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer ${
                 statusFilter === 'ALL'
                   ? 'bg-[#7560AD] text-white shadow-sm'
                   : 'text-[#494354] hover:bg-black/5'
@@ -399,8 +406,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
             </button>
             <button
               type="button"
-              onClick={() => setStatusFilter('ONLINE')}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+              onClick={() => handlePillClick('ONLINE')}
+              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 statusFilter === 'ONLINE'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'text-emerald-700 hover:bg-emerald-50'
@@ -411,8 +418,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
             </button>
             <button
               type="button"
-              onClick={() => setStatusFilter('FAULT')}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+              onClick={() => handlePillClick('FAULT')}
+              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 statusFilter === 'FAULT'
                   ? 'bg-rose-600 text-white shadow-sm'
                   : 'text-rose-700 hover:bg-rose-50'
@@ -423,8 +430,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
             </button>
             <button
               type="button"
-              onClick={() => setStatusFilter('WARNING')}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+              onClick={() => handlePillClick('WARNING')}
+              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 statusFilter === 'WARNING'
                   ? 'bg-amber-500 text-white shadow-sm'
                   : 'text-amber-700 hover:bg-amber-50'
@@ -435,8 +442,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
             </button>
             <button
               type="button"
-              onClick={() => setStatusFilter('OFFLINE')}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+              onClick={() => handlePillClick('OFFLINE')}
+              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer ${
                 statusFilter === 'OFFLINE'
                   ? 'bg-slate-600 text-white shadow-sm'
                   : 'text-slate-600 hover:bg-slate-100'
@@ -445,6 +452,109 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
               Offline ({counts.offline})
             </button>
           </div>
+
+          {/* Device names attached under the pills (w-0 min-w-full: never wider than the pill row) */}
+          {/* {statusListOpen && (
+            <div className="w-0 min-w-full border-t border-[#D5DDCB] px-1.5 pt-1.5 pb-2">
+              <p className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#716B7A]">
+                {STATUS_PILL_LABELS[statusFilter]} devices ({filteredPlants.length})
+              </p>
+              {filteredPlants.length === 0 ? (
+                <p className="px-1 text-xs text-[#716B7A]">No devices</p>
+              ) : (
+                <ul className="flex flex-wrap gap-1.5 max-h-21 overflow-y-auto">
+                  {filteredPlants.map((plant) => {
+                    const active = plant.id === selectedId;
+                    return (
+                      <li key={plant.id} className="min-w-0 max-w-full">
+                        <button
+                          type="button"
+                          onClick={() => handleStatusListSelect(plant)}
+                          title={plant.location || plant.name}
+                          className={`flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[#7560AD] bg-[#7560AD] text-white'
+                              : 'border-[#D5DDCB] bg-white/80 text-[#494354] hover:border-[#7560AD]/60'
+                          }`}
+                        >
+                          <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASS[plant.status] || 'bg-slate-400'}`} />
+                          <span className="truncate">{plant.name}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )} */}
+          </div>
+          
+          {/* Search Input Box with suggestion list (does not filter the map) */}
+          <div className="relative w-full">
+            <div className="bg-[#FFF9EC]/95 backdrop-blur-md border border-[#D5DDCB] shadow-xl rounded-2xl px-4 py-2.5 flex items-center gap-3 w-full">
+              <LuSearch className="w-4 h-4 text-[#716B7A] shrink-0" />
+              <input
+                type="text"
+                role="combobox"
+                aria-expanded={suggestionsOpen && searchQuery.trim() !== ''}
+                aria-controls="plant-search-suggestions"
+                aria-autocomplete="list"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSuggestionsOpen(true);
+                  setActiveSuggestion(-1);
+                  // Typing hides the detail card so the suggestions are visible;
+                  // picking a suggestion opens the card again.
+                  if (e.target.value.trim()) setSelectedId(null);
+                }}
+                onFocus={() => setSuggestionsOpen(true)}
+                onBlur={() => setSuggestionsOpen(false)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search plant, PLC or location..."
+                className="w-full bg-transparent text-sm text-[#494354] placeholder-[#716B7A] focus:outline-none font-medium"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setActiveSuggestion(-1);
+                  }}
+                  className="shrink-0 text-[#716B7A] hover:text-[#494354] text-lg leading-none cursor-pointer"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            {suggestionsOpen && searchQuery.trim() !== '' && (
+              <ul
+                id="plant-search-suggestions"
+                role="listbox"
+                className="absolute left-0 right-0 top-full mt-1.5 max-h-72 overflow-y-auto bg-[#FFF9EC] border border-[#D5DDCB] shadow-xl rounded-2xl py-1.5 z-1100"
+              >
+                {searchSuggestions.length === 0 ? (
+                  <li className="px-4 py-2.5 text-xs text-[#716B7A]">No plants found</li>
+                ) : (
+                  searchSuggestions.map((plant, index) => (
+                    <li key={plant.id} role="option" aria-selected={index === activeSuggestion}>
+                      <PlantPickItem
+                        plant={plant}
+                        active={index === activeSuggestion}
+                        onPick={handleSuggestionSelect}
+                        onHover={() => setActiveSuggestion(index)}
+                      />
+                    </li>
+                  ))
+                )}
+              </ul>
+            )}
+          </div>
+
+          
         </div>
       </div>
 
@@ -508,10 +618,21 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           maxZoom={18}
-          
+
         />
 
-        <ClusteredPlantMarkers plants={filteredPlants} onSelect={handleMarkerSelect} />
+        {filteredPlants
+          .filter((plant) => Array.isArray(plant.coords) && plant.coords.length === 2 && plant.coords.every(Number.isFinite))
+          .map((plant) => (
+            <PlantMarker
+              key={plant.id}
+              id={plant.id}
+              coords={plant.coords}
+              status={plant.status}
+              name={plant.name}
+              onSelect={handleMarkerSelect}
+            />
+          ))}
       </MapContainer>
 
       {/* 2. Right-Side Slide-Over Plant Drawer */}
@@ -519,14 +640,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS, onViewDiagnostics }) => {
         <DetailCard
           key={selectedPlant.id}
           plant={selectedPlant}
+          top={cardTop}
           onClose={() => setSelectedId(null)}
-          onViewDiagnostics={(p) => {
-            if (onViewDiagnostics) {
-              onViewDiagnostics(p);
-            } else {
-              alert(`Navigating to Full Diagnostics for ${p.name} (${p.code || 'PLC-S7-1500'}). Telemetry logs and cycle step records will open.`);
-            }
-          }}
         />
       )}
     </div>

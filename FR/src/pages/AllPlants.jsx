@@ -1,5 +1,4 @@
 ﻿import React, { useState } from 'react';
-import { initialPlants } from '../data/plants';
 import LocationPicker from '../components/LocationPicker';
 import {
   LuPlus,
@@ -15,7 +14,9 @@ const STATUS_STYLES = {
   offline: { label: 'Offline', badge: 'bg-slate-500/10 text-slate-600 border-slate-400/40', dot: 'bg-slate-400' },
 };
 
-const AllPlants = ({ plants = initialPlants, onAddPlant, onRemovePlant, onEditPlant }) => {
+const NO_PLANTS = [];
+
+const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant }) => {
   const plantList = plants;
   const [saving, setSaving] = useState(false);
   const [removingId, setRemovingId] = useState(null);
@@ -351,7 +352,7 @@ const AllPlants = ({ plants = initialPlants, onAddPlant, onRemovePlant, onEditPl
                   onChange={(e) => setFormData({ ...formData, mqttTopic: e.target.value })}
                   className="w-full px-3.5 py-2 text-sm bg-white border border-[#D5DDCB] rounded-xl text-[#494354] placeholder-[#716B7A] focus:outline-none focus:border-[#7560AD]"
                 />
-                
+
               </div>
 
               <LocationPicker

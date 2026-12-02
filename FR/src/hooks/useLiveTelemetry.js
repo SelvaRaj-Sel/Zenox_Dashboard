@@ -119,28 +119,19 @@ export function extractPlcTags(jsonObj) {
 }
 
 /**
- * Hook to listen for fleet-wide live MQTT alarms & updates.
+ * Hook to listen for fleet-wide live MQTT updates (already matched to a plant by the backend).
  */
-export function useFleetSocket(onFleetUpdate, onAlarm) {
+export function useFleetSocket(onFleetUpdate) {
   useEffect(() => {
     const socket = getSocket();
-
     const handleFleetUpdate = (payload) => {
       if (onFleetUpdate) onFleetUpdate(payload);
     };
-
-    const handleAlarm = (alarm) => {
-      if (onAlarm) onAlarm(alarm);
-    };
-
     socket.on('fleet:telemetry_update', handleFleetUpdate);
-    socket.on('fleet:alarm', handleAlarm);
-
     return () => {
       socket.off('fleet:telemetry_update', handleFleetUpdate);
-      socket.off('fleet:alarm', handleAlarm);
     };
-  }, [onFleetUpdate, onAlarm]);
+  }, [onFleetUpdate]);
 }
 
 /**
@@ -199,26 +190,4 @@ export function useRawMqttStream(maxMessages = 60) {
     setPaused,
     clearMessages,
   };
-}
-
-/**
- * Publish a raw or JSON payload to an MQTT topic via the backend Socket.IO bridge.
- */
-export function publishMqttMessage({ topic, payload, retain = false }) {
-  return new Promise((resolve) => {
-    const socket = getSocket();
-    if (!socket.connected) {
-      resolve({ ok: false, error: 'Backend Socket.IO is not connected.' });
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      resolve({ ok: false, error: 'Publish timed out waiting for broker acknowledgment.' });
-    }, 8000);
-
-    socket.emit('mqtt:publish', { topic, payload, retain }, (response) => {
-      clearTimeout(timer);
-      resolve(response || { ok: false, error: 'No response from server.' });
-    });
-  });
 }

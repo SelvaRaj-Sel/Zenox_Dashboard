@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { joinPlantLocation, parseCoordinates, splitPlantLocation } from '../src/utils/plantLocation.js';
+import { joinPlantLocation, normalizeMapPoint, parseCoordinates, splitPlantLocation } from '../src/utils/plantLocation.js';
+
+test('wrapped map clicks use valid longitudes and zero coordinates are valid', () => {
+  assert.deepEqual(normalizeMapPoint([0, 437]), [0, 77]);
+  assert.deepEqual(normalizeMapPoint([0, -283]), [0, 77]);
+  assert.deepEqual(normalizeMapPoint([0, 0]), [0, 0]);
+  assert.throws(() => normalizeMapPoint([91, 0]));
+  assert.throws(() => normalizeMapPoint([Number.NaN, 0]));
+});
 
 test('city/district/state join into one location and split back', () => {
   const full = { city: 'Ambattur', district: 'Chennai', state: 'Tamil Nadu' };

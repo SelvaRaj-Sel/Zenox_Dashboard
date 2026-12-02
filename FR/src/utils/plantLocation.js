@@ -1,3 +1,12 @@
+// Map clicks can report longitudes outside [-180, 180] after panning around the
+// world; wrap them back. Throws on invalid input.
+export function normalizeMapPoint([latitude, longitude]) {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90) {
+    throw new Error('Invalid map coordinates.');
+  }
+  return [latitude, ((longitude + 180) % 360 + 360) % 360 - 180];
+}
+
 export function formatPlantLocation({ town = '', district = '', state = '' }) {
   return [...new Set([town, district, state].map((part) => part.trim()).filter(Boolean))].join(', ');
 }

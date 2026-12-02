@@ -49,9 +49,12 @@ export function initMqttBridge(io) {
   // Normalize accidental "mqtts:host:port" without "//"
   brokerUrl = brokerUrl.replace(/^(mqtts?):(?!\/\/)/, '$1://');
 
-  const clientId =
-    process.env.MQTT_CLIENT_ID ||
-    `zenox_bc_${Math.random().toString(16).substring(2, 8)}`;
+  // MQTT_CLIENT_ID is only a prefix. A random suffix keeps every running backend
+  // (other PCs, a server, a second `npm run dev`) unique; brokers drop the older
+  // connection when two clients share one id, which made both reconnect in a loop.
+  const clientId = `${process.env.MQTT_CLIENT_ID || 'zenox_bc'}_${Math.random()
+    .toString(16)
+    .substring(2, 8)}`;
   const baseTopic = process.env.MQTT_BASE_TOPIC || '#';
   const caCertPath = process.env.MQTT_CA_CERT_PATH;
 
@@ -82,36 +85,6 @@ export function initMqttBridge(io) {
     if (recentMessages.length > 0) {
       socket.emit('mqtt:history', recentMessages);
     }
-
-    // Allow UI clients to publish raw/JSON messages back to the MQTT broker
-    socket.on('mqtt:publish', ({ topic, payload, qos = 0, retain = false } = {}, ack) => {
-      const sendAck = typeof ack === 'function' ? ack : () => {};
-
-      if (!topic || typeof topic !== 'string' || !topic.trim()) {
-        return sendAck({ ok: false, error: 'MQTT topic is required.' });
-      }
-      if (!mqttClient || !mqttClient.connected) {
-        return sendAck({ ok: false, error: 'MQTT broker is not connected.' });
-      }
-
-      const cleanTopic = topic.trim();
-      const messageStr =
-        typeof payload === 'string' ? payload : JSON.stringify(payload ?? '');
-
-      mqttClient.publish(
-        cleanTopic,
-        messageStr,
-        { qos: Number(qos) === 1 ? 1 : 0, retain: Boolean(retain) },
-        (err) => {
-          if (err) {
-            console.error(`[MQTT] Publish failed on ${cleanTopic}:`, err.message);
-            return sendAck({ ok: false, error: err.message });
-          }
-          console.log(`[MQTT] Published -> ${cleanTopic}: ${messageStr.slice(0, 160)}`);
-          return sendAck({ ok: true, topic: cleanTopic, publishedAt: Date.now() });
-        }
-      );
-    });
   });
 
   console.log(`[MQTT] Connecting to broker at ${brokerUrl} ...`);
@@ -140,6 +113,10 @@ export function initMqttBridge(io) {
 
   mqttClient.on('offline', () => {
     updateBrokerStatus(io, 'offline');
+  });
+
+  mqttClient.on('close', () => {
+    console.warn(`[MQTT] Connection closed (${clientId})`);
   });
 
   mqttClient.on('reconnect', () => {
@@ -196,11 +173,6 @@ export function initMqttBridge(io) {
             plantCode: matched.code,
           };
 
-          io.emit(`telemetry:plant:${matched.id}`, matchedPayload);
-          if (matched.code) {
-            io.emit(`telemetry:${matched.code}`, matchedPayload);
-          }
-
           io.emit('fleet:telemetry_update', {
             plantId: matched.id,
             identifier: matched.code || matched.id,
@@ -209,16 +181,6 @@ export function initMqttBridge(io) {
             topic,
             data: matchedPayload,
           });
-
-          if (matchedPayload.status === 'fault' || topic.toLowerCase().includes('alarm')) {
-            io.emit('fleet:alarm', {
-              plantId: matched.id,
-              identifier: matched.code || matched.id,
-              alarm: matchedPayload.alarm || matchedPayload.message || 'PLC Alarm Detected',
-              severity: matchedPayload.severity || 'high',
-              timestamp: receivedAt,
-            });
-          }
         }
       } else {
         // Fallback: zenox/plants/{plantIdentifier}/{eventType}
@@ -231,8 +193,6 @@ export function initMqttBridge(io) {
 
         if (plantIdentifier) {
           payload.identifier = plantIdentifier;
-          io.emit(`plant:${plantIdentifier}:${eventType}`, payload);
-          io.emit(`telemetry:${plantIdentifier}`, payload);
 
           io.emit('fleet:telemetry_update', {
             identifier: plantIdentifier,

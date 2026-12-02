@@ -1,8 +1,14 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { formatPlantLocation, getPlaceLocation, joinPlantLocation, parseCoordinates, splitPlantLocation } from '../utils/plantLocation';
-import { normalizeMapPoint } from '../api/reverseGeocode';
+import {
+  formatPlantLocation,
+  getPlaceLocation,
+  joinPlantLocation,
+  normalizeMapPoint,
+  parseCoordinates,
+  splitPlantLocation,
+} from '../utils/plantLocation';
 
 // Plant location form:
 // - City / District / State are typed by the user (never auto-filled from the pin).

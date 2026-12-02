@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFleetSocket, useRawMqttStream } from './useLiveTelemetry';
 import { findBestPlantMatches } from '../utils/plantTopicMatch';
+import { findActiveFaults, findActiveWarnings } from '../utils/alarmWarningBits';
 
 // Live status and telemetry for every plant, shared by Dashboard and All Plants.
 // Called once in App.jsx so both pages show the same status and the watchdog
@@ -18,14 +19,13 @@ function parseJsonSafe(text) {
   }
 }
 
-// PLC alarm tags (normalized key -> which alarm it is).
-const ALARM_TAGS = { alarmwarning: 'warning', alarmshutdown: 'shutdown' };
-
-// Reads "Alarm warning" / "Alarm Shutdown" from a gateway payload such as
-// { d: { "Alarm warning": [15], "Alarm Shutdown": [0], ... } }.
-// Returns { warning, shutdown }, each { name, value } when non-zero, else null.
+// Reads the alarms from a gateway payload such as
+// { d: { "Alarm Shutdown": [0], "Alarm warning": [5], ... } }.
+// Returns { faults, warnings } (see utils/alarmWarningBits.js):
+// - faults: names of the set bits in "Alarm Shutdown"
+// - warnings: names of the set bits in "Alarm warning"
 function getAlarmState(rawJson) {
-  const state = { warning: null, shutdown: null };
+  const state = { faults: [], warnings: [] };
   if (!rawJson || typeof rawJson !== 'object') return state;
   const source =
     rawJson.d && typeof rawJson.d === 'object' && !Array.isArray(rawJson.d)
@@ -34,15 +34,8 @@ function getAlarmState(rawJson) {
       ? rawJson.tags
       : rawJson;
 
-  for (const [name, rawValue] of Object.entries(source)) {
-    const kind = ALARM_TAGS[name.toLowerCase().replace(/[\s_-]+/g, '')];
-    if (!kind) continue;
-    const nonZero = (Array.isArray(rawValue) ? rawValue : [rawValue])
-      .map(Number)
-      .filter(Number.isFinite)
-      .find((v) => v !== 0);
-    if (nonZero !== undefined) state[kind] = { name, value: nonZero };
-  }
+  state.faults = findActiveFaults(source);
+  state.warnings = findActiveWarnings(source);
   return state;
 }
 
@@ -98,7 +91,7 @@ export function useLivePlants(plants) {
   }, [rawMqttMessages, baseList]);
 
   return useMemo(() => {
-    return baseList.map((plant, idx) => {
+    return baseList.map((plant) => {
       const latestRawMatch = latestRawByPlantId.get(plant.id);
 
       const socketLiveData =
@@ -111,8 +104,6 @@ export function useLivePlants(plants) {
           ? {
               ...(latestRawMatch.parsed && typeof latestRawMatch.parsed === 'object' ? latestRawMatch.parsed : {}),
               rawJson: latestRawMatch.parsed,
-              matchedTopic: latestRawMatch.topic,
-              rawPayload: latestRawMatch.raw,
               receivedAt: latestRawMatch.receivedAt,
             }
           : socketLiveData
@@ -125,11 +116,13 @@ export function useLivePlants(plants) {
 
       // Status rules:
       // - No data within MQTT_TIMEOUT_MS (communication lost / never received) -> 'offline'
-      // - Fresh data with "Alarm Shutdown" != 0 (alone or with "Alarm warning")  -> 'fault'
-      // - Fresh data with only "Alarm warning" != 0                               -> 'warning'
+      // - Fresh data with any "Alarm Shutdown" bit set                             -> 'fault'
+      // - Fresh data with any "Alarm warning" bit set (utils/alarmWarningBits.js) -> 'warning'
       // - Fresh data, no alarms                                                   -> 'online'
       let currentStatus = 'offline';
       let faultReason = null;
+      let activeWarnings = [];
+      let activeFaults = [];
       let lastSeenText = 'Waiting for data...';
 
       if (lastSeenAt !== null) {
@@ -137,21 +130,25 @@ export function useLivePlants(plants) {
         lastSeenText = secsAgo < 5 ? 'Just now' : `${secsAgo}s ago`;
 
         const alarms = getAlarmState(liveData?.rawJson);
-        const describe = (...items) =>
-          items.filter(Boolean).map(({ name, value }) => `${name}: ${value}`).join(', ');
+        const warningText = alarms.warnings.length ? `Warnings: ${alarms.warnings.join(', ')}` : '';
+        const faultText = alarms.faults.length ? `Faults: ${alarms.faults.join(', ')}` : '';
 
         if (elapsedSinceData > MQTT_TIMEOUT_MS) {
           currentStatus = 'offline';
           faultReason = `Communication lost: no MQTT data for ${secsAgo}s`;
-        } else if (alarms.shutdown) {
+        } else if (alarms.faults.length) {
           currentStatus = 'fault';
-          faultReason = describe(alarms.shutdown, alarms.warning);
+          activeFaults = alarms.faults;
+          activeWarnings = alarms.warnings;
+          faultReason = [faultText, warningText].filter(Boolean).join(' | ');
         } else if (liveData?.status === 'fault') {
           currentStatus = 'fault';
+          activeWarnings = alarms.warnings;
           faultReason = liveData.alarm || 'PLC reported fault status';
-        } else if (alarms.warning) {
+        } else if (alarms.warnings.length) {
           currentStatus = 'warning';
-          faultReason = describe(alarms.warning);
+          activeWarnings = alarms.warnings;
+          faultReason = warningText;
         } else {
           currentStatus = 'online';
         }
@@ -165,25 +162,15 @@ export function useLivePlants(plants) {
         currentStatus = 'offline';
       }
 
-      const baseTelemetry = {
-        controller: `Siemens S7-1500 (Unit-${plant.id || idx + 1})`,
-        mqttStatus: lastSeenAt !== null && currentStatus !== 'offline' ? 'Live MQTT' : 'Listening',
-        mqttPing: lastSeenText,
-      };
-
       return {
         ...plant,
         status: currentStatus,
         faultReason,
+        activeWarnings, // names of the set "Alarm warning" bits
+        activeFaults, // names of the set "Alarm Shutdown" bits
+
         lastSeenText,
-        telemetry: liveData
-          ? {
-              ...baseTelemetry,
-              ...liveData,
-              mqttStatus: currentStatus === 'offline' ? 'Timeout' : 'Live MQTT',
-              mqttPing: lastSeenText,
-            }
-          : baseTelemetry,
+        telemetry: liveData, // latest payload ({ rawJson, receivedAt, ... }) or null
       };
     });
   }, [baseList, latestRawByPlantId, livePlantTelemetryMap, nowMs, monitoringStartedAt]);

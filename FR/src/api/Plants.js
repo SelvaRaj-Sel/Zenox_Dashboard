@@ -1,4 +1,4 @@
-const BASE_API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const BASE_API_URL = import.meta.env.VITE_API_URL;
 const API = `${BASE_API_URL}/plants`;
 
 function formatPlant(plant) {
