@@ -314,7 +314,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
         }
         /* Muted grayscale filter to make standard OpenStreetMap elegant and low-contrast so green/red pins stand out */
         .industrial-muted-tiles .leaflet-tile {
-          filter: brightness(55%) saturate(75%) contrast(125%) hue-rotate(25deg);
+          filter: grayscale(20%) brightness(75%) contrast(115%);
         }
         .dashboard-map .leaflet-control-attribution {
           background: rgba(255, 249, 236, 0.9);
