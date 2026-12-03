@@ -361,7 +361,7 @@ const DetailCard = ({ plant, onClose, top }) => {
                 </h3>
                 <div className="grid grid-cols-2 gap-2">
                   <AlarmLamp
-                    title="Shutdown"
+                    title="Fault"
                     value={shutdownRaw}
                     names={faultNames}
                     tone="rose"

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { AttributionControl, MapContainer, TileLayer, Marker, ZoomControl, useMap } from 'react-leaflet';
+import { AttributionControl, MapContainer, TileLayer, Marker, ZoomControl, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
+import smartfixLogo from '../assets/smartfix_logo_cropped.png';
 import { LuSearch, LuArrowRight } from 'react-icons/lu';
 import DetailCard from '../components/DetailCard';
 
@@ -77,12 +78,63 @@ function FitAllPins({ coords }) {
   return null;
 }
 
+// "Designed & developed by <logo>" box, placed just left of the OpenStreetMap attribution box
+// (same row, separate boxes) in the map's bottom-right corner.
+function CreditControl() {
+  const map = useMap();
+
+  useEffect(() => {
+    const control = L.control({ position: 'bottomright' });
+    control.onAdd = () => {
+      const el = L.DomUtil.create('div', 'map-credit');
+      el.innerHTML = `<span>Designed &amp; developed by</span><img class="map-credit-logo" src="${smartfixLogo}" alt="Smartfix" />`;
+      L.DomEvent.disableClickPropagation(el);
+      return el;
+    };
+    control.addTo(map);
+    const el = control.getContainer();
+    // After the other controls mount, sit right after the attribution box so both float on one row.
+    const timer = setTimeout(() => {
+      const attribution = el.parentNode?.querySelector('.leaflet-control-attribution');
+      if (attribution) attribution.after(el);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      control.remove();
+    };
+  }, [map]);
+
+  return null;
+}
+
+// Reports the map zoom level whenever the user zooms in or out.
+function ZoomWatcher({ onZoom }) {
+  const map = useMapEvents({ zoomend: () => onZoom(map.getZoom()) });
+  useEffect(() => onZoom(map.getZoom()), [map, onZoom]);
+  return null;
+}
+
+const DOT_MAX_ZOOM = 5;
+const DOT_SIZES = { 3: 6, 4: 8, 5: 10 }; 
+const PIN_SCALE_MIN = 0.5; // at zoom DOT_MAX_ZOOM + 1
+const PIN_SCALE_MAX = 1.15; // at zoom >= 13
+const PIN_FULL_ZOOM = 13;
+const markerLookForZoom = (zoom) => {
+  if (zoom <= DOT_MAX_ZOOM) return `dot:${DOT_SIZES[zoom] ?? 6}`;
+  const t = Math.max(0, Math.min(1, (zoom - DOT_MAX_ZOOM - 1) / (PIN_FULL_ZOOM - DOT_MAX_ZOOM - 1)));
+  return `pin:${Math.round((PIN_SCALE_MIN + t * (PIN_SCALE_MAX - PIN_SCALE_MIN)) * 20) / 20}`;
+};
+
 const plantIconCache = {};
-const getPlantIcon = (status = 'online') =>
-  (plantIconCache[status] ??= createPlantIcon(status));
+const getPlantIcon = (status = 'online', look = 'pin:1') => {
+  const [kind, value] = look.split(':');
+  const size = Number(value);
+  return (plantIconCache[`${status}:${look}`] ??=
+    kind === 'dot' ? createDotIcon(status, size) : createPlantIcon(status, size));
+};
 
 const STATUS_Z = { fault: 3000, warning: 2000, online: 1000, offline: 0 };
-const PlantMarker = React.memo(function PlantMarker({ id, coords, status, name, onSelect }) {
+const PlantMarker = React.memo(function PlantMarker({ id, coords, status, name, look, onSelect }) {
   const eventHandlers = useMemo(
     () => ({ click: () => onSelect(id, coords) }),
     [id, coords, onSelect]
@@ -90,7 +142,7 @@ const PlantMarker = React.memo(function PlantMarker({ id, coords, status, name, 
   return (
     <Marker
       position={coords}
-      icon={getPlantIcon(status)}
+      icon={getPlantIcon(status, look)}
       title={name}
       zIndexOffset={STATUS_Z[status] ?? 0}
       eventHandlers={eventHandlers}
@@ -99,9 +151,9 @@ const PlantMarker = React.memo(function PlantMarker({ id, coords, status, name, 
 });
 
 
-const PIN_W = 22;
-const PIN_H = 32;
-const HALO_SIZE = 34;
+const BASE_PIN_W = 22;
+const BASE_PIN_H = 32;
+const BASE_HALO_SIZE = 34;
 
 const PIN_STYLES = {
   online: { fill: '#10B981', glow: 'rgba(16,185,129,0.55)' },
@@ -110,8 +162,11 @@ const PIN_STYLES = {
   offline: { fill: '#64748B', glow: 'rgba(100,116,139,0.3)' },
 };
 
-const createPlantIcon = (status = 'online') => {
+const createPlantIcon = (status = 'online', scale = 1) => {
   const st = PIN_STYLES[status] || PIN_STYLES.offline;
+  const PIN_W = Math.round(BASE_PIN_W * scale);
+  const PIN_H = Math.round(BASE_PIN_H * scale);
+  const HALO_SIZE = Math.round(BASE_HALO_SIZE * scale);
   const blink = status === 'fault' ? 'pin-blink-fault' : status === 'warning' ? 'pin-blink-warning' : '';
   // Halo sits around the pin's tip (the real location point)
   const halo = st.halo
@@ -124,7 +179,7 @@ const createPlantIcon = (status = 'online') => {
     html: `
       <div class="plant-pin-wrap" style="width:${PIN_W}px;height:${PIN_H}px;">
         ${halo}
-        <div class="plant-pin ${blink}" style="filter: drop-shadow(0 4px 8px ${st.glow});">
+        <div class="plant-pin ${blink}" style="filter: drop-shadow(0 ${Math.max(1, Math.round(4 * scale))}px ${Math.max(2, Math.round(8 * scale))}px ${st.glow});">
           <svg width="${PIN_W}" height="${PIN_H}" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M17 1C8.163 1 1 8.163 1 17C1 28.5 17 41 17 41C17 41 33 28.5 33 17C33 8.163 25.837 1 17 1Z" fill="${st.fill}" stroke="#FFFFFF" stroke-width="2.5"/>
             <circle cx="17" cy="16" r="6" fill="#FFFFFF"/>
@@ -135,6 +190,21 @@ const createPlantIcon = (status = 'online') => {
     iconSize: [PIN_W, PIN_H],
     iconAnchor: [PIN_W / 2, PIN_H], // tip of the pin = plant location
     popupAnchor: [0, -PIN_H],
+  });
+};
+
+// Very zoomed out: a plain dot in the status colour, centred on the plant location.
+const createDotIcon = (status = 'online', size = 8) => {
+  const st = PIN_STYLES[status] || PIN_STYLES.offline;
+  const blink = status === 'fault' ? 'pin-blink-fault' : status === 'warning' ? 'pin-blink-warning' : '';
+  const border = size <= 6 ? 1 : 1.5;
+  return L.divIcon({
+    className: 'custom-plant-pin-marker',
+    html: `<span class="plant-dot ${blink}"
+                 style="width:${size}px;height:${size}px;background:${st.fill};border:${border}px solid #FFFFFF;
+                        box-shadow:0 0 ${size}px ${st.glow};"></span>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
   });
 };
 
@@ -208,6 +278,8 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
   const [selectedId, setSelectedId] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ONLINE' | 'FAULT' | 'WARNING' | 'OFFLINE'
   const [flyCoord, setFlyCoord] = useState(null);
+  const [mapZoom, setMapZoom] = useState(parseInt(import.meta.env.VITE_MAP_DEFAULT_ZOOM, 10) || 7);
+  const markerLook = markerLookForZoom(mapZoom);
 
   // Derived counts for filters and KPI cards
   const counts = useMemo(() => {
@@ -346,8 +418,12 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
           background: rgba(255, 249, 236, 0.9);
           color: #716B7A;
           font-size: 10px;
-          padding: 2px 6px;
-          border-radius: 6px 0 0 0;
+          height: 28px;
+          padding: 0 8px;
+          border-radius: 8px 0 0 0;
+          display: flex;
+          align-items: center;
+          line-height: 1;
         }
         .dashboard-map .leaflet-control-attribution a {
           color: #645094;
@@ -364,6 +440,35 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
           transition: transform 150ms ease;
         }
         .plant-pin-wrap:hover .plant-pin { transform: translateY(-3px) scale(1.15); }
+        .dashboard-map .leaflet-control.map-credit {
+          clear: none; /* same row as the attribution box, to its left */
+          margin: 0 6px 0 0;
+          height: 28px;
+          padding: 0 10px;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          background: rgba(255, 249, 236, 0.9);
+          border-radius: 8px 8px 0 0;
+          font-size: 10px;
+          font-weight: 600;
+          color: #494354;
+          line-height: 1;
+          white-space: nowrap;
+        }
+        .map-credit-logo {
+          height: 18px; /* cropped logo, width follows its own ratio (no stretching) */
+          width: auto;
+          display: block;
+        }
+        .plant-dot {
+          display: block;
+          border-radius: 9999px;
+          box-sizing: border-box;
+          cursor: pointer;
+          transition: transform 150ms ease;
+        }
+        .plant-dot:hover { transform: scale(1.4); }
         .plant-pin-halo {
           position: absolute;
           border-radius: 9999px;
@@ -479,40 +584,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
             </button>
           </div>
 
-          {/* Device names attached under the pills (w-0 min-w-full: never wider than the pill row) */}
-          {/* {statusListOpen && (
-            <div className="w-0 min-w-full border-t border-[#D5DDCB] px-1.5 pt-1.5 pb-2">
-              <p className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#716B7A]">
-                {STATUS_PILL_LABELS[statusFilter]} devices ({filteredPlants.length})
-              </p>
-              {filteredPlants.length === 0 ? (
-                <p className="px-1 text-xs text-[#716B7A]">No devices</p>
-              ) : (
-                <ul className="flex flex-wrap gap-1.5 max-h-21 overflow-y-auto">
-                  {filteredPlants.map((plant) => {
-                    const active = plant.id === selectedId;
-                    return (
-                      <li key={plant.id} className="min-w-0 max-w-full">
-                        <button
-                          type="button"
-                          onClick={() => handleStatusListSelect(plant)}
-                          title={plant.location || plant.name}
-                          className={`flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-bold transition-colors cursor-pointer ${
-                            active
-                              ? 'border-[#7560AD] bg-[#7560AD] text-white'
-                              : 'border-[#D5DDCB] bg-white/80 text-[#494354] hover:border-[#7560AD]/60'
-                          }`}
-                        >
-                          <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASS[plant.status] || 'bg-slate-400'}`} />
-                          <span className="truncate">{plant.name}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          )} */}
+         
           </div>
           
           {/* Search Input Box with suggestion list (does not filter the map) */}
@@ -530,8 +602,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
                   setSearchQuery(e.target.value);
                   setSuggestionsOpen(true);
                   setActiveSuggestion(-1);
-                  // Typing hides the detail card so the suggestions are visible;
-                  // picking a suggestion opens the card again.
+           
                   if (e.target.value.trim()) setSelectedId(null);
                 }}
                 onFocus={() => setSuggestionsOpen(true)}
@@ -635,11 +706,13 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
       >
         <WorldMapLimits />
         <FitAllPins coords={allPinCoords} />
+        <ZoomWatcher onZoom={setMapZoom} />
         <MapFlyController targetCoord={flyCoord} />
         <AttributionControl position="bottomright" prefix={false} />
+        <CreditControl />
         <ZoomControl position="bottomright" />
 
-        {/* 100% Free OpenStreetMap with CSS Industrial Muted Gray theme (No API key, No watermarks) */}
+    
         <TileLayer
           className="industrial-muted-tiles"
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
@@ -657,6 +730,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
               coords={plant.coords}
               status={plant.status}
               name={plant.name}
+              look={markerLook}
               onSelect={handleMarkerSelect}
             />
           ))}

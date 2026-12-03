@@ -4,6 +4,8 @@ import {
   LuPlus,
   LuSearch,
   LuX,
+  LuChevronLeft,
+  LuChevronRight,
 } from 'react-icons/lu';
 
 // Same colours as the Dashboard pins and DetailCard badge
@@ -15,6 +17,19 @@ const STATUS_STYLES = {
 };
 
 const NO_PLANTS = [];
+const PAGE_SIZE = 20;
+
+// Page numbers to show: first, last, and the pages around the current one, with '…' gaps.
+function pageItems(current, total) {
+  const pages = new Set([1, total, current - 1, current, current + 1]);
+  const sorted = [...pages].filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
+  const items = [];
+  sorted.forEach((p, i) => {
+    if (i > 0 && p - sorted[i - 1] > 1) items.push(`gap-${p}`);
+    items.push(p);
+  });
+  return items;
+}
 
 const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant }) => {
   const plantList = plants;
@@ -22,7 +37,9 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
   const [removingId, setRemovingId] = useState(null);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortAsc, setSortAsc] = useState(true);
+  // 'newest' (default: last added plant first) | 'nameAsc' | 'nameDesc'
+  const [sortMode, setSortMode] = useState('newest');
+  const [page, setPage] = useState(1);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
 
@@ -68,9 +85,21 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
       );
     })
     .sort((a, b) => {
-      if (sortAsc) return a.name.localeCompare(b.name);
-      return b.name.localeCompare(a.name);
+      if (sortMode === 'nameAsc') return a.name.localeCompare(b.name);
+      if (sortMode === 'nameDesc') return b.name.localeCompare(a.name);
+      return Number(b.id) - Number(a.id); // newest first (IDs increase as plants are added)
     });
+
+  // Pagination: PAGE_SIZE plants per page; the rest go to the next pages.
+  const totalPages = Math.max(1, Math.ceil(filteredPlants.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages); // stays valid after removals or a new search
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pagePlants = filteredPlants.slice(pageStart, pageStart + PAGE_SIZE);
+  const goToPage = (p) => setPage(Math.max(1, Math.min(totalPages, p)));
+  const handleSearchChange = (value) => {
+    setSearchQuery(value);
+    setPage(1);
+  };
 
   // Handle Remove Row
   const handleRemove = async (id) => {
@@ -119,7 +148,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
   };
 
   return (
-    <div className="min-h-screen bg-[#EDF3E4] text-[#494354] p-8 overflow-y-auto">
+    <div className="h-full bg-[#EDF3E4] text-[#494354] p-8 overflow-y-auto">
       {/* Top Header Section */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6">
         <div>
@@ -142,7 +171,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search plants or location..."
               className="w-full pl-9 pr-3.5 py-2 text-xs bg-[#FFF9EC] border border-[#D5DDCB] rounded-xl text-[#494354] placeholder-[#716B7A] focus:outline-none focus:border-[#7560AD] shadow-xs"
             />
@@ -164,7 +193,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
         <input
           type="text"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={(e) => handleSearchChange(e.target.value)}
           placeholder="Search plants or location..."
           className="w-full pl-9 pr-3.5 py-2 text-xs bg-[#FFF9EC] border border-[#D5DDCB] rounded-xl text-[#494354] placeholder-[#716B7A] focus:outline-none focus:border-[#7560AD] shadow-xs"
         />
@@ -179,12 +208,23 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
             <thead>
               <tr className="border-b border-[#D5DDCB] bg-[#E8E1F4]/40 text-[11px] font-bold uppercase tracking-wider text-[#716B7A]">
                 <th
-                  onClick={() => setSortAsc(!sortAsc)}
+                  onClick={() =>
+                    setSortMode((m) => (m === 'newest' ? 'nameAsc' : m === 'nameAsc' ? 'nameDesc' : 'newest'))
+                  }
+                  title={
+                    sortMode === 'newest'
+                      ? 'Sorted: newest first. Click to sort by name A-Z'
+                      : sortMode === 'nameAsc'
+                        ? 'Sorted: name A-Z. Click to sort Z-A'
+                        : 'Sorted: name Z-A. Click to sort newest first'
+                  }
                   className="py-3.5 pl-6 pr-4 cursor-pointer hover:text-[#7560AD] select-none transition-colors"
                 >
                   <div className="flex items-center gap-1 text-[#7560AD]">
                     <span>PLANT</span>
-                    <span className="text-xs">{sortAsc ? '▴' : '▾'}</span>
+                    <span className="text-xs">
+                      {sortMode === 'nameAsc' ? 'A-Z ▴' : sortMode === 'nameDesc' ? 'Z-A ▾' : 'Newest'}
+                    </span>
                   </div>
                 </th>
                 <th className="py-3.5 px-4">LOCATION</th>
@@ -197,7 +237,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
 
             {/* Table Body - Single Line Rows */}
             <tbody className="divide-y divide-[#D5DDCB]/60 text-sm">
-              {filteredPlants.map((plant) => (
+              {pagePlants.map((plant) => (
                 <tr
                   key={plant.id}
                   className="hover:bg-[#DDD3EE]/35 transition-colors group"
@@ -285,6 +325,58 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
             </tbody>
           </table>
         </div>
+
+        {/* Pagination */}
+        {filteredPlants.length > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-6 py-3 border-t border-[#D5DDCB] bg-[#E8E1F4]/25">
+            <p className="text-xs font-medium text-[#716B7A]">
+              Showing <span className="font-bold text-[#494354]">{pageStart + 1}–{pageStart + pagePlants.length}</span> of{' '}
+              <span className="font-bold text-[#494354]">{filteredPlants.length}</span> plants
+            </p>
+
+            {totalPages > 1 && (
+              <nav aria-label="Plants pages" className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => goToPage(currentPage - 1)}
+                  disabled={currentPage === 1}
+                  aria-label="Previous page"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D5DDCB] bg-white text-[#494354] hover:border-[#7560AD] hover:text-[#7560AD] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                >
+                  <LuChevronLeft className="h-4 w-4" />
+                </button>
+                {pageItems(currentPage, totalPages).map((item) =>
+                  typeof item === 'number' ? (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => goToPage(item)}
+                      aria-current={item === currentPage ? 'page' : undefined}
+                      className={`h-8 min-w-8 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                        item === currentPage
+                          ? 'bg-[#7560AD] border-[#7560AD] text-white'
+                          : 'bg-white border-[#D5DDCB] text-[#494354] hover:border-[#7560AD] hover:text-[#7560AD]'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  ) : (
+                    <span key={item} className="px-1 text-xs font-bold text-[#716B7A]">…</span>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={() => goToPage(currentPage + 1)}
+                  disabled={currentPage === totalPages}
+                  aria-label="Next page"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D5DDCB] bg-white text-[#494354] hover:border-[#7560AD] hover:text-[#7560AD] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                >
+                  <LuChevronRight className="h-4 w-4" />
+                </button>
+              </nav>
+            )}
+          </div>
+        )}
 
         {/* Empty Search State */}
         {filteredPlants.length === 0 && (
