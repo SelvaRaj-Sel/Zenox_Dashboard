@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { LuX, LuTriangleAlert, LuClock, LuMapPin, LuWifiOff } from 'react-icons/lu';
+import React, { useEffect, useState } from 'react';
+import { LuX, LuTriangleAlert, LuClock, LuMapPin, LuWifiOff, LuChevronLeft, LuMonitor } from 'react-icons/lu';
 import { extractPlcTags } from '../hooks/useLiveTelemetry';
 import { useThrottledValue } from '../hooks/useThrottledValue';
 import {
@@ -120,42 +120,106 @@ function DialGauge({ value, color }) {
   );
 }
 
-// One alarm register shown as a lamp: green "Normal" when 0, otherwise the active bit names
-function AlarmLamp({ title, value, names, tone }) {
+const ALARM_TONES = {
+  rose: {
+    box: 'bg-rose-50 border-rose-300 hover:border-rose-500',
+    lamp: 'bg-rose-500 shadow-[0_0_0_4px_rgba(244,63,94,0.18)] animate-pulse',
+    text: 'text-rose-700',
+    chip: 'bg-white border-rose-200 text-rose-700',
+    strip: 'bg-rose-500',
+  },
+  amber: {
+    box: 'bg-amber-50 border-amber-300 hover:border-amber-500',
+    lamp: 'bg-amber-500 shadow-[0_0_0_4px_rgba(245,158,11,0.18)]',
+    text: 'text-amber-700',
+    chip: 'bg-white border-amber-200 text-amber-800',
+    strip: 'bg-amber-500',
+  },
+};
+
+// One alarm register shown as a lamp: green "Normal" when 0, coloured "Risk" when any bit is set.
+// An active lamp is a button that opens the bit list in a side panel.
+function AlarmLamp({ title, value, names, tone, selected, onOpen }) {
   const active = names.length > 0;
-  const activeStyles =
-    tone === 'rose'
-      ? { box: 'bg-rose-50 border-rose-200', lamp: 'bg-rose-500 shadow-[0_0_0_4px_rgba(244,63,94,0.18)] animate-pulse', text: 'text-rose-700', chip: 'bg-white border-rose-200 text-rose-700' }
-      : { box: 'bg-amber-50 border-amber-200', lamp: 'bg-amber-500 shadow-[0_0_0_4px_rgba(245,158,11,0.18)]', text: 'text-amber-700', chip: 'bg-white border-amber-200 text-amber-800' };
+  const styles = ALARM_TONES[tone];
+
+  const content = (
+    <div className="flex items-center gap-2.5">
+      <span className={`h-3 w-3 rounded-full shrink-0 ${active ? styles.lamp : 'bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.15)]'}`} />
+      <div className="min-w-0 flex-1 text-left">
+        <p className="text-[11.5px] font-extrabold uppercase tracking-wide text-[#3F3A4A] truncate">{title}</p>
+        <p className={`text-sm font-extrabold ${active ? styles.text : 'text-emerald-700'}`}>
+          {active ? 'Risk' : 'Normal'}
+        </p>
+      </div>
+      <span className="text-[11px] font-semibold tabular-nums text-[#716B7A]" title="Raw register value">
+        {value ?? '-'}
+      </span>
+      {active && <LuChevronLeft className={`h-4 w-4 shrink-0 ${styles.text}`} />}
+    </div>
+  );
+
+  if (!active) {
+    return <div className="rounded-xl border p-3 bg-white/80 border-[#E4DFD0]">{content}</div>;
+  }
 
   return (
-    <div className={`rounded-xl border p-3 ${active ? activeStyles.box : 'bg-white/80 border-[#E4DFD0]'}`}>
-      <div className="flex items-center gap-2.5">
-        <span className={`h-3 w-3 rounded-full shrink-0 ${active ? activeStyles.lamp : 'bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.15)]'}`} />
-        <div className="min-w-0 flex-1">
-          <p className="text-[11.5px] font-extrabold uppercase tracking-wide text-[#3F3A4A] truncate">{title}</p>
-          <p className={`text-sm font-extrabold ${active ? activeStyles.text : 'text-emerald-700'}`}>
-            {active ? `${names.length} active` : 'Normal'}
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-expanded={selected}
+      title={`Show active ${title.toLowerCase()} bits`}
+      className={`w-full rounded-xl border p-3 transition-colors cursor-pointer ${styles.box} ${selected ? 'ring-2 ring-offset-1 ring-[#7560AD]/40' : ''}`}
+    >
+      {content}
+    </button>
+  );
+}
+
+// Side panel, left of the detail card, listing the active bits of one alarm register.
+function AlarmBitsPanel({ title, names, tone, top, onClose }) {
+  const styles = ALARM_TONES[tone];
+  return (
+    <aside
+      aria-label={`${title} active bits`}
+      style={top ? { top, maxHeight: `calc(100vh - ${top}px - 1.5rem)` } : undefined}
+      className="pointer-events-auto fixed top-28 right-[calc(1.5rem+445px+0.75rem)] z-[1200] w-[300px] max-h-[calc(95vh-6.5rem)] flex flex-col rounded-2xl border border-[#D5DDCB]/80 bg-[#FFF9EC]/95 backdrop-blur-xl text-[#494354] shadow-[0_20px_50px_rgba(73,67,84,0.22)] animate-in slide-in-from-right-4 duration-200 overflow-hidden"
+    >
+      <div className={`h-1.5 w-full shrink-0 ${styles.strip}`} />
+      <header className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#E4DFD0]">
+        <div className="min-w-0">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#7560AD]">{title}</p>
+          <p className={`text-sm font-extrabold ${styles.text}`}>
+            {names.length} active bit{names.length > 1 ? 's' : ''}
           </p>
         </div>
-        <span className="text-[11px] font-semibold tabular-nums text-[#716B7A]" title="Raw register value">
-          {value ?? '-'}
-        </span>
-      </div>
-      {active && (
-        <ul className="mt-2.5 flex flex-wrap gap-1.5">
-          {names.map((name, i) => (
-            <li key={`${name}-${i}`} className={`rounded-md border px-2 py-1 text-[10.5px] font-bold leading-tight break-all ${activeStyles.chip}`}>
-              {name}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`Close ${title} bits`}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/5 hover:bg-black/10 text-[#494354] transition-colors cursor-pointer"
+        >
+          <LuX className="h-4 w-4" />
+        </button>
+      </header>
+      <ul className="flex-1 overflow-y-auto p-3 space-y-1.5">
+        {names.map((name, i) => (
+          <li key={`${name}-${i}`} className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-bold leading-tight break-words ${styles.chip}`}>
+            <LuTriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+            {name}
+          </li>
+        ))}
+      </ul>
+    </aside>
   );
 }
 
 const DetailCard = ({ plant, onClose, top }) => {
+  // Which alarm's bit panel is open ('fault' | 'warning'), remembered per plant so it closes when another plant is selected.
+  const [alarmPanel, setAlarmPanel] = useState({ plantId: null, kind: null });
+  const openAlarm = alarmPanel.plantId === plant?.id ? alarmPanel.kind : null;
+  const setOpenAlarm = (kind) => setAlarmPanel({ plantId: plant?.id, kind });
+
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') onClose();
@@ -199,6 +263,9 @@ const DetailCard = ({ plant, onClose, top }) => {
   const warningNames = decodeWarningBits(warningRaw, WARNING_BIT_TAGS);
   const faultNames = decodeWarningBits(shutdownRaw, FAULT_BIT_TAGS);
   const hasAlarmTags = warningRaw !== null || shutdownRaw !== null;
+  const hasActiveAlarm = faultNames.length > 0 || warningNames.length > 0;
+  const panelNames = openAlarm === 'fault' ? faultNames : openAlarm === 'warning' ? warningNames : [];
+  const toggleAlarm = (kind) => setOpenAlarm(openAlarm === kind ? null : kind);
 
   
   const purity = metrics.find((m) => /purity/i.test(m.name) && Number.isFinite(Number(m.value)));
@@ -208,6 +275,16 @@ const DetailCard = ({ plant, onClose, top }) => {
   const hasData = metrics.length > 0 || hasAlarmTags;
 
   return (
+    <>
+    {panelNames.length > 0 && (
+      <AlarmBitsPanel
+        title={openAlarm === 'fault' ? 'Shutdown' : 'Warning'}
+        names={panelNames}
+        tone={openAlarm === 'fault' ? 'rose' : 'amber'}
+        top={top}
+        onClose={() => setOpenAlarm(null)}
+      />
+    )}
     <aside
       aria-labelledby="plant-detail-title"
       
@@ -282,10 +359,30 @@ const DetailCard = ({ plant, onClose, top }) => {
                   <LuTriangleAlert className="h-3.5 w-3.5" />
                   Alarms
                 </h3>
-                <div className={`grid gap-2 ${faultNames.length || warningNames.length ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                  <AlarmLamp title="Shutdown" value={shutdownRaw} names={faultNames} tone="rose" />
-                  <AlarmLamp title="Warning" value={warningRaw} names={warningNames} tone="amber" />
+                <div className="grid grid-cols-2 gap-2">
+                  <AlarmLamp
+                    title="Shutdown"
+                    value={shutdownRaw}
+                    names={faultNames}
+                    tone="rose"
+                    selected={openAlarm === 'fault'}
+                    onOpen={() => toggleAlarm('fault')}
+                  />
+                  <AlarmLamp
+                    title="Warning"
+                    value={warningRaw}
+                    names={warningNames}
+                    tone="amber"
+                    selected={openAlarm === 'warning'}
+                    onOpen={() => toggleAlarm('warning')}
+                  />
                 </div>
+                {hasActiveAlarm && plant.vncIp && (
+                  <p className="flex items-center gap-2 rounded-xl border border-[#D5DDCB] bg-white/85 px-3 py-2 text-xs font-bold text-[#494354]">
+                    <LuMonitor className="h-4 w-4 shrink-0 text-[#7560AD]" />
+                    Check your HMI on VNC IP is {plant.vncIp}
+                  </p>
+                )}
               </section>
             )}
 
@@ -339,6 +436,7 @@ const DetailCard = ({ plant, onClose, top }) => {
         )}
       </div>
     </aside>
+    </>
   );
 };
 

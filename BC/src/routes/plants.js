@@ -104,7 +104,7 @@ export function createPlantsRouter(io) {
       return res.status(400).json({ message: errorMsg });
     }
 
-    const { name, code, location, coords, mqttTopic } = req.body;
+    const { name, code, location, coords, mqttTopic, vncIp } = req.body;
     let plant;
     try {
       plant = await PlantModel.create({
@@ -113,6 +113,7 @@ export function createPlantsRouter(io) {
         location: location.trim(),
         coords: coords ?? null,
         mqttTopic: mqttTopic?.trim() || null,
+        vncIp: vncIp != null ? String(vncIp).trim() || null : null,
       });
     } catch (err) {
       if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });
@@ -135,7 +136,7 @@ export function createPlantsRouter(io) {
       return res.status(400).json({ message: errorMsg });
     }
 
-    const { name, code, location, coords, mqttTopic } = req.body;
+    const { name, code, location, coords, mqttTopic, vncIp } = req.body;
     let updatedPlant;
     try {
       updatedPlant = await PlantModel.update(id, {
@@ -144,6 +145,7 @@ export function createPlantsRouter(io) {
         location: location.trim(),
         coords: coords ?? null,
         mqttTopic: mqttTopic?.trim() || null,
+        vncIp: vncIp != null ? String(vncIp).trim() || null : null,
       });
     } catch (err) {
       if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });

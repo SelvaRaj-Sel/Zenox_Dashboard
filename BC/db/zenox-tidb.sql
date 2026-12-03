@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS `Plants` (
   `Longitude` DOUBLE       DEFAULT NULL,
   `CreatedAt` DATETIME(6)  NOT NULL,          -- stored as UTC (pool uses timezone 'Z')
   `MqttTopic` VARCHAR(200) DEFAULT NULL,      -- exact topic the plant's HMI publishes to
+  `VncIp`     VARCHAR(100) DEFAULT NULL,      -- HMI VNC address shown on fault/warning
   PRIMARY KEY (`Id`),
   UNIQUE KEY `UX_Plants_MqttTopic` (`MqttTopic`)
 ) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

@@ -9,6 +9,7 @@ const selectPlantsQuery = `
     Latitude AS latitude,
     Longitude AS longitude,
     MqttTopic AS mqttTopic,
+    VncIp AS vncIp,
     CreatedAt AS createdAt
   FROM Plants
 `;
@@ -25,6 +26,7 @@ export function toPlant(row) {
         ? [Number(row.latitude), Number(row.longitude)]
         : null,
     mqttTopic: row.mqttTopic ?? null,
+    vncIp: row.vncIp ?? null,
     createdAt: row.createdAt,
   };
 }
@@ -50,13 +52,13 @@ export const PlantModel = {
   },
 
   // Create a new plant
-  async create({ name, code = null, location, coords = null, mqttTopic = null }) {
+  async create({ name, code = null, location, coords = null, mqttTopic = null, vncIp = null }) {
     const createdAt = new Date();
     const [result] = await db.execute(
       `
         INSERT INTO Plants
-          (Name, Code, Location, Latitude, Longitude, MqttTopic, CreatedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+          (Name, Code, Location, Latitude, Longitude, MqttTopic, VncIp, CreatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         name,
@@ -65,6 +67,7 @@ export const PlantModel = {
         coords?.[0] ?? null,
         coords?.[1] ?? null,
         mqttTopic,
+        vncIp,
         createdAt,
       ]
     );
@@ -76,15 +79,16 @@ export const PlantModel = {
       location,
       coords,
       mqttTopic,
+      vncIp,
       createdAt,
     };
   },
 
   // Update an existing plant
-  async update(id, { name, code = null, location, coords = null, mqttTopic = null }) {
+  async update(id, { name, code = null, location, coords = null, mqttTopic = null, vncIp = null }) {
     await db.execute(
-      `UPDATE Plants SET Name = ?, Code = ?, Location = ?, Latitude = ?, Longitude = ?, MqttTopic = ? WHERE Id = ?`,
-      [name, code, location, coords?.[0] ?? null, coords?.[1] ?? null, mqttTopic, id]
+      `UPDATE Plants SET Name = ?, Code = ?, Location = ?, Latitude = ?, Longitude = ?, MqttTopic = ?, VncIp = ? WHERE Id = ?`,
+      [name, code, location, coords?.[0] ?? null, coords?.[1] ?? null, mqttTopic, vncIp, id]
     );
     return this.findById(id);
   },

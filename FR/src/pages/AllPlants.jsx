@@ -33,12 +33,13 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
     location: '',
     coords: null,
     mqttTopic: '',
+    vncIp: '',
   });
 
   const openAddModal = () => {
     setEditingId(null);
     setError('');
-    setFormData({ name: '', code: '', location: '', coords: null, mqttTopic: '' });
+    setFormData({ name: '', code: '', location: '', coords: null, mqttTopic: '', vncIp: '' });
     setIsModalOpen(true);
   };
 
@@ -51,6 +52,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
       location: plant.location,
       coords: plant.coords ?? null,
       mqttTopic: plant.mqttTopic || '',
+      vncIp: plant.vncIp || '',
     });
     setIsModalOpen(true);
   };
@@ -99,13 +101,14 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
         location: formData.location.trim(),
         coords: formData.coords,
         mqttTopic: formData.mqttTopic.trim(),
+        vncIp: formData.vncIp.trim(),
       };
       if (editingId !== null) {
         await onEditPlant(editingId, payload);
       } else {
         await onAddPlant(payload);
       }
-      setFormData({ name: '', code: '', location: '', coords: null, mqttTopic: '' });
+      setFormData({ name: '', code: '', location: '', coords: null, mqttTopic: '', vncIp: '' });
       setIsModalOpen(false);
       setEditingId(null);
     } catch (error) {
@@ -353,6 +356,17 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
                   className="w-full px-3.5 py-2 text-sm bg-white border border-[#D5DDCB] rounded-xl text-[#494354] placeholder-[#716B7A] focus:outline-none focus:border-[#7560AD]"
                 />
 
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-[#494354] block mb-1">VNC IP</label>
+                <input
+                  type="text"
+                  placeholder="HMI VNC IP, e.g. 192.168.1.50"
+                  value={formData.vncIp}
+                  onChange={(e) => setFormData({ ...formData, vncIp: e.target.value })}
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-[#D5DDCB] rounded-xl text-[#494354] placeholder-[#716B7A] focus:outline-none focus:border-[#7560AD]"
+                />
               </div>
 
               <LocationPicker

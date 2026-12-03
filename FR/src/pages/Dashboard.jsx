@@ -59,6 +59,24 @@ function MapFlyController({ targetCoord }) {
   return null;
 }
 
+// On first load (after a page refresh), fit the map so every saved pin is visible.
+function FitAllPins({ coords }) {
+  const map = useMap();
+  const fittedRef = useRef(false);
+
+  useEffect(() => {
+    if (fittedRef.current || coords.length === 0) return;
+    fittedRef.current = true;
+    if (coords.length === 1) {
+      map.setView(coords[0], 10, { animate: false });
+    } else {
+      map.fitBounds(coords, { padding: [60, 60], maxZoom: 12, animate: false });
+    }
+  }, [coords, map]);
+
+  return null;
+}
+
 const plantIconCache = {};
 const getPlantIcon = (status = 'online') =>
   (plantIconCache[status] ??= createPlantIcon(status));
@@ -244,10 +262,18 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
 
   const selectedPlant = plantList.find((plant) => plant.id === selectedId) || null;
 
-  const handleMarkerSelect = useCallback((id, coords) => {
+  // Pin click only opens the drawer; it does not move or zoom the map.
+  const handleMarkerSelect = useCallback((id) => {
     setSelectedId(id);
-    setFlyCoord(coords);
   }, []);
+
+  const allPinCoords = useMemo(
+    () =>
+      plantList
+        .map((plant) => plant.coords)
+        .filter((c) => Array.isArray(c) && c.length === 2 && c.every(Number.isFinite)),
+    [plantList]
+  );
 
 
   const handleSuggestionSelect = (plant) => {
@@ -608,6 +634,7 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
         className="dashboard-map w-full h-full z-0"
       >
         <WorldMapLimits />
+        <FitAllPins coords={allPinCoords} />
         <MapFlyController targetCoord={flyCoord} />
         <AttributionControl position="bottomright" prefix={false} />
         <ZoomControl position="bottomright" />
