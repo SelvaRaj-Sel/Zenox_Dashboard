@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { io } from 'socket.io-client';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL;
@@ -119,7 +119,9 @@ export function extractPlcTags(jsonObj) {
 }
 
 /**
- * Hook to listen for fleet-wide live MQTT updates (already matched to a plant by the backend).
+ * Hook to listen for live plant updates from the backend (already matched to a plant).
+ * The backend sends each plant's latest data at most every 2 s (alarm changes at once),
+ * plus a `fleet:snapshot` with every plant's latest update when the socket connects.
  */
 export function useFleetSocket(onFleetUpdate) {
   useEffect(() => {
@@ -127,67 +129,14 @@ export function useFleetSocket(onFleetUpdate) {
     const handleFleetUpdate = (payload) => {
       if (onFleetUpdate) onFleetUpdate(payload);
     };
+    const handleSnapshot = (updates) => {
+      if (onFleetUpdate && Array.isArray(updates)) updates.forEach(onFleetUpdate);
+    };
     socket.on('fleet:telemetry_update', handleFleetUpdate);
+    socket.on('fleet:snapshot', handleSnapshot);
     return () => {
       socket.off('fleet:telemetry_update', handleFleetUpdate);
+      socket.off('fleet:snapshot', handleSnapshot);
     };
   }, [onFleetUpdate]);
-}
-
-/**
- * Hook to stream all raw MQTT broker messages & broker connection status via Socket.IO.
- */
-export function useRawMqttStream(maxMessages = 60) {
-  const [messages, setMessages] = useState([]);
-  const [brokerStatus, setBrokerStatus] = useState({
-    state: 'connecting',
-    brokerUrl: '',
-    topic: '#',
-    error: null,
-  });
-  const [socketConnected, setSocketConnected] = useState(false);
-  const [paused, setPaused] = useState(false);
-
-  useEffect(() => {
-    const socket = getSocket();
-
-    const onConnect = () => setSocketConnected(true);
-    const onDisconnect = () => setSocketConnected(false);
-    const onStatus = (status) => setBrokerStatus(status);
-    const onHistory = (history) => {
-      if (Array.isArray(history)) {
-        setMessages(history.slice(0, maxMessages));
-      }
-    };
-    const onRaw = (entry) => {
-      if (paused) return;
-      setMessages((prev) => [entry, ...prev].slice(0, maxMessages));
-    };
-
-    setSocketConnected(socket.connected);
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-    socket.on('mqtt:status', onStatus);
-    socket.on('mqtt:history', onHistory);
-    socket.on('mqtt:raw', onRaw);
-
-    return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('mqtt:status', onStatus);
-      socket.off('mqtt:history', onHistory);
-      socket.off('mqtt:raw', onRaw);
-    };
-  }, [maxMessages, paused]);
-
-  const clearMessages = () => setMessages([]);
-
-  return {
-    messages,
-    brokerStatus,
-    socketConnected,
-    paused,
-    setPaused,
-    clearMessages,
-  };
 }

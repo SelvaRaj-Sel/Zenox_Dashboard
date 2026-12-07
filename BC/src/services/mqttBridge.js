@@ -4,8 +4,6 @@ import { PlantModel } from '../models/Plant.js';
 import { findBestPlantMatches } from './plantTopicMatch.js';
 
 let mqttClient = null;
-const MAX_HISTORY = 50;
-const recentMessages = [];
 let cachedPlants = [];
 let lastPlantsFetch = 0;
 
@@ -20,6 +18,58 @@ async function getPlantsCached() {
     }
   }
   return cachedPlants;
+}
+
+// --- Outbound throttling -------------------------------------------------------------
+// Gateways publish every ~0.5 s, but the UI only refreshes every 2 s. To save bandwidth,
+// the latest update per plant is kept here and sent at most once per FLUSH_MS, except
+// that a change in the alarm registers (or a plant's first message) is sent at once.
+const FLUSH_MS = 2000;
+const STALE_MS = 10 * 60 * 1000; // forget plants that have been silent this long
+const latestByKey = new Map(); // key -> fleet:telemetry_update payload
+const pendingKeys = new Set(); // keys with an update not yet sent
+const sentAlarmSig = new Map(); // key -> alarm registers as last sent
+
+const normalizeTag = (name) => String(name ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+const ALARM_KEYS = new Set(['alarmshutdown', 'alarmwarning']);
+
+// The "Alarm Shutdown" / "Alarm warning" values of a payload, as a string to compare.
+function alarmSignature(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const source =
+    parsed.d && typeof parsed.d === 'object' ? parsed.d : parsed.tags && typeof parsed.tags === 'object' ? parsed.tags : parsed;
+  const parts = [];
+  for (const [key, value] of Object.entries(source)) {
+    if (ALARM_KEYS.has(normalizeTag(key))) parts.push(`${normalizeTag(key)}=${JSON.stringify(value)}`);
+  }
+  return parts.sort().join('|');
+}
+
+function queueFleetUpdate(io, key, update, alarmSig) {
+  latestByKey.set(key, update);
+  if (!sentAlarmSig.has(key) || sentAlarmSig.get(key) !== alarmSig) {
+    sentAlarmSig.set(key, alarmSig);
+    pendingKeys.delete(key);
+    io.emit('fleet:telemetry_update', update);
+  } else {
+    pendingKeys.add(key);
+  }
+}
+
+function flushPending(io) {
+  for (const key of pendingKeys) {
+    const update = latestByKey.get(key);
+    if (update) io.emit('fleet:telemetry_update', update);
+  }
+  pendingKeys.clear();
+
+  const cutoff = Date.now() - STALE_MS;
+  for (const [key, update] of latestByKey) {
+    if (update.data.receivedAt < cutoff) {
+      latestByKey.delete(key);
+      sentAlarmSig.delete(key);
+    }
+  }
 }
 
 let brokerStatus = {
@@ -79,13 +129,15 @@ export function initMqttBridge(io) {
     }
   }
 
-  // Send recent raw messages & current broker status whenever a frontend client connects
+  // A newly connected client gets the broker status and the latest update of every plant
   io.on('connection', (socket) => {
     socket.emit('mqtt:status', brokerStatus);
-    if (recentMessages.length > 0) {
-      socket.emit('mqtt:history', recentMessages);
+    if (latestByKey.size > 0) {
+      socket.emit('fleet:snapshot', [...latestByKey.values()]);
     }
   });
+
+  setInterval(() => flushPending(io), FLUSH_MS).unref();
 
   console.log(`[MQTT] Connecting to broker at ${brokerUrl} ...`);
   updateBrokerStatus(io, 'connecting');
@@ -135,52 +187,17 @@ export function initMqttBridge(io) {
       }
 
       const receivedAt = Date.now();
-      const rawEntry = {
-        id: `${receivedAt}-${Math.random().toString(36).slice(2, 7)}`,
-        topic,
-        raw: rawText,
-        parsed,
-        receivedAt,
-      };
-
-      // Keep rolling buffer for newly connected UI clients
-      recentMessages.unshift(rawEntry);
-      if (recentMessages.length > MAX_HISTORY) {
-        recentMessages.length = MAX_HISTORY;
-      }
-
-      // console.log(`[MQTT] ${topic} -> ${rawText.slice(0, 160)}`);
-
-      // Broadcast EVERY raw message to UI Live MQTT Stream
-      io.emit('mqtt:raw', rawEntry);
+      const alarmSig = alarmSignature(parsed);
+      // Only what the UI reads: the parsed JSON (or the raw text when it isn't JSON) and the time.
+      const data = parsed !== null ? { rawJson: parsed, receivedAt } : { raw: rawText, receivedAt };
 
       // 1. Match against DB plants using BOTH plant name and plant code
       const plants = await getPlantsCached();
       const matchedPlants = findBestPlantMatches(topic, parsed, plants);
 
-      const payload = parsed && typeof parsed === 'object' ? { ...parsed } : { raw: rawText };
-      payload.receivedAt = receivedAt;
-      payload.topic = topic;
-      payload.raw = rawText;
-
       if (matchedPlants.length > 0) {
         for (const matched of matchedPlants) {
-          const matchedPayload = {
-            ...payload,
-            plantId: matched.id,
-            identifier: matched.code || matched.id,
-            plantName: matched.name,
-            plantCode: matched.code,
-          };
-
-          io.emit('fleet:telemetry_update', {
-            plantId: matched.id,
-            identifier: matched.code || matched.id,
-            name: matched.name,
-            code: matched.code,
-            topic,
-            data: matchedPayload,
-          });
+          queueFleetUpdate(io, `id:${matched.id}`, { plantId: matched.id, topic, data }, alarmSig);
         }
       } else {
         // Fallback: zenox/plants/{plantIdentifier}/{eventType}
@@ -189,17 +206,9 @@ export function initMqttBridge(io) {
         const plantIdentifier = isZenoxTopic
           ? topicParts[2]
           : parsed?.code || parsed?.plantCode || parsed?.id || null;
-        const eventType = isZenoxTopic ? topicParts[3] : 'telemetry';
 
         if (plantIdentifier) {
-          payload.identifier = plantIdentifier;
-
-          io.emit('fleet:telemetry_update', {
-            identifier: plantIdentifier,
-            eventType,
-            topic,
-            data: payload,
-          });
+          queueFleetUpdate(io, `ident:${plantIdentifier}`, { identifier: plantIdentifier, topic, data }, alarmSig);
         }
       }
     } catch (err) {

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useFleetSocket, useRawMqttStream } from './useLiveTelemetry';
-import { findBestPlantMatches } from '../utils/plantTopicMatch';
+import { useFleetSocket } from './useLiveTelemetry';
 import { findActiveFaults, findActiveWarnings } from '../utils/alarmWarningBits';
 
 // Live status and telemetry for every plant, shared by Dashboard and All Plants.
@@ -56,10 +55,7 @@ export function useLivePlants(plants) {
     return () => clearInterval(timer);
   }, []);
 
-  // Raw MQTT stream & history, matched to plants by saved topic (or name/code)
-  const { messages: rawMqttMessages } = useRawMqttStream(60);
-
-  // Fleet-wide live updates already matched by the backend
+  // Live updates already matched to plants by the backend (BC/src/services/mqttBridge.js)
   useFleetSocket(
     useCallback((payload) => {
       if (payload?.data) {
@@ -77,38 +73,16 @@ export function useLivePlants(plants) {
 
   const baseList = useMemo(() => plants || [], [plants]);
 
-  // Latest raw message per plant id. Each message is assigned only to its
-  // best-matching plant(s), so plants sharing a code don't swap data.
-  const latestRawByPlantId = useMemo(() => {
-    const byId = new Map();
-    for (const msg of rawMqttMessages) {
-      // rawMqttMessages is newest-first, so the first hit per plant is the latest
-      for (const plant of findBestPlantMatches(msg.topic, msg.parsed, baseList)) {
-        if (!byId.has(plant.id)) byId.set(plant.id, msg);
-      }
-    }
-    return byId;
-  }, [rawMqttMessages, baseList]);
-
   return useMemo(() => {
     return baseList.map((plant) => {
-      const latestRawMatch = latestRawByPlantId.get(plant.id);
-
       const socketLiveData =
         livePlantTelemetryMap[`id:${plant.id}`] ||
         (plant.code ? livePlantTelemetryMap[`ident:${plant.code}`] : undefined);
 
-      // Pick whichever is newer between socketLiveData and latestRawMatch
-      const liveData =
-        latestRawMatch && (!socketLiveData?.receivedAt || latestRawMatch.receivedAt >= socketLiveData.receivedAt)
-          ? {
-              ...(latestRawMatch.parsed && typeof latestRawMatch.parsed === 'object' ? latestRawMatch.parsed : {}),
-              rawJson: latestRawMatch.parsed,
-              receivedAt: latestRawMatch.receivedAt,
-            }
-          : socketLiveData
-          ? { ...socketLiveData, rawJson: socketLiveData.rawJson ?? parseJsonSafe(socketLiveData.raw) }
-          : null;
+      // { rawJson, receivedAt } from the backend; rawJson is null when the payload wasn't JSON
+      const liveData = socketLiveData
+        ? { ...socketLiveData, rawJson: socketLiveData.rawJson ?? parseJsonSafe(socketLiveData.raw) }
+        : null;
 
       const lastSeenAt = liveData?.receivedAt || null;
       const elapsedSinceData = lastSeenAt ? nowMs - lastSeenAt : null;
@@ -141,10 +115,10 @@ export function useLivePlants(plants) {
           activeFaults = alarms.faults;
           activeWarnings = alarms.warnings;
           faultReason = [faultText, warningText].filter(Boolean).join(' | ');
-        } else if (liveData?.status === 'fault') {
+        } else if (liveData?.rawJson?.status === 'fault') {
           currentStatus = 'fault';
           activeWarnings = alarms.warnings;
-          faultReason = liveData.alarm || 'PLC reported fault status';
+          faultReason = liveData.rawJson.alarm || 'PLC reported fault status';
         } else if (alarms.warnings.length) {
           currentStatus = 'warning';
           activeWarnings = alarms.warnings;
@@ -173,5 +147,5 @@ export function useLivePlants(plants) {
         telemetry: liveData, // latest payload ({ rawJson, receivedAt, ... }) or null
       };
     });
-  }, [baseList, latestRawByPlantId, livePlantTelemetryMap, nowMs, monitoringStartedAt]);
+  }, [baseList, livePlantTelemetryMap, nowMs, monitoringStartedAt]);
 }
