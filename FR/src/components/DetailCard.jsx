@@ -152,9 +152,9 @@ function AlarmLamp({ title, value, names, tone, selected, onOpen }) {
           {active ? 'Risk' : 'Normal'}
         </p>
       </div>
-      <span className="text-[11px] font-semibold tabular-nums text-[#716B7A]" title="Raw register value">
+      {/* <span className="text-[11px] font-semibold tabular-nums text-[#716B7A]" title="Raw register value">
         {value ?? '-'}
-      </span>
+      </span> */}
       {active && <LuChevronLeft className={`h-4 w-4 shrink-0 ${styles.text}`} />}
     </div>
   );
