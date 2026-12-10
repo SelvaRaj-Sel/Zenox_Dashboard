@@ -1,4 +1,5 @@
-const BASE_API_URL = import.meta.env.VITE_API_URL;
+import { BASE_API_URL, request } from './http';
+
 const API = `${BASE_API_URL}/plants`;
 
 function formatPlant(plant) {
@@ -10,17 +11,6 @@ function formatPlant(plant) {
       year: 'numeric',
     }),
   };
-}
-
-async function request(url, options = {}) {
-  const response = await fetch(url, options);
-
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.message || 'Unable to contact the server.');
-  }
-
-  return response.status === 204 ? null : response.json();
 }
 
 export async function getPlants() {
@@ -38,6 +28,7 @@ export async function createPlant(plant) {
       location: plant.location,
       coords: plant.coords ?? null,
       mqttTopic: plant.mqttTopic || null,
+      vncIp: plant.vncIp || null,
     }),
   });
 

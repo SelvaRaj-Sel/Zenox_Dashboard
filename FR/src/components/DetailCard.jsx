@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LuX, LuTriangleAlert, LuClock, LuMapPin, LuWifiOff, LuChevronLeft, LuMonitor } from 'react-icons/lu';
 import { extractPlcTags } from '../hooks/useLiveTelemetry';
 import { useThrottledValue } from '../hooks/useThrottledValue';
@@ -10,14 +10,24 @@ import {
   decodeWarningBits,
 } from '../utils/alarmWarningBits';
 
+// Plant details card shown on the right of the Dashboard map when a pin is clicked.
+// Colours like text-ink-body, border-line, bg-card are theme tokens from src/index.css.
+
 // Live tag values in this card refresh at most once every UI_REFRESH_MS.
 const UI_REFRESH_MS = 2 * 1000;
 
+// Status chip colours: same style as the status chips in the navbar.
 const STATUS_THEME = {
-  online: { label: 'Online', strip: 'bg-emerald-500', pill: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500 animate-pulse', ring: '#10b981' },
-  warning: { label: 'Warning', strip: 'bg-amber-500', pill: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500', ring: '#f59e0b' },
-  fault: { label: 'Fault', strip: 'bg-rose-500', pill: 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse', dot: 'bg-rose-500', ring: '#f43f5e' },
-  offline: { label: 'Offline', strip: 'bg-slate-400', pill: 'bg-slate-100 text-slate-600 border-slate-200', dot: 'bg-slate-400', ring: '#94a3b8' },
+  online: { label: 'Online', strip: 'bg-emerald-500', chip: 'bg-emerald-50 border-emerald-200 text-emerald-700', dot: 'bg-emerald-500', pulse: true },
+  warning: { label: 'Warning', strip: 'bg-amber-500', chip: 'bg-amber-50 border-amber-200 text-amber-700', dot: 'bg-amber-500' },
+  fault: { label: 'Fault', strip: 'bg-rose-500', chip: 'bg-rose-50 border-rose-200 text-rose-700', dot: 'bg-rose-500', pulse: true },
+  offline: { label: 'Offline', strip: 'bg-slate-400', chip: 'bg-slate-100 border-slate-200 text-slate-600', dot: 'bg-slate-400' },
+};
+
+// Colours for an alarm (fault = rose, warning = amber) when it has active bits.
+const ALARM_TONES = {
+  rose: { box: 'bg-rose-50 border-rose-200 hover:border-rose-400', dot: 'bg-rose-500', text: 'text-rose-700', strip: 'bg-rose-500', item: 'bg-rose-50 border-rose-200 text-rose-700' },
+  amber: { box: 'bg-amber-50 border-amber-200 hover:border-amber-400', dot: 'bg-amber-500', text: 'text-amber-700', strip: 'bg-amber-500', item: 'bg-amber-50 border-amber-200 text-amber-800' },
 };
 
 const normalizeTag = (name) => String(name ?? '').toLowerCase().replace(/[\s_-]+/g, '');
@@ -49,13 +59,28 @@ function formatTagValue(tagInfo, decimals) {
     : formatOne(value);
 }
 
-// Dial (speedometer) gauge for purity. Scale GAUGE_MIN..GAUGE_MAX % so small changes are visible.
+// Small round status dot; `pulse` adds the blinking ring used in the navbar chips.
+function StatusDot({ className, pulse }) {
+  return (
+    <span className="relative flex size-2">
+      {pulse && <span className={`absolute inline-flex size-full animate-ping rounded-full opacity-75 ${className}`} />}
+      <span className={`relative inline-flex size-2 rounded-full ${className}`} />
+    </span>
+  );
+}
+
+function SectionTitle({ children }) {
+  return <h3 className="text-xs font-bold uppercase tracking-wider text-ink-soft">{children}</h3>;
+}
+
+// Half-circle gauge for purity. The scale runs GAUGE_MIN..GAUGE_MAX % so small changes are visible.
 const GAUGE_MIN = 80;
 const GAUGE_MAX = 100;
+const GAUGE_LABELS = [80, 85, 90, 95, 100];
 
-function DialGauge({ value, color }) {
-  const num = Number(value);
-  const fraction = Math.max(0, Math.min(1, (num - GAUGE_MIN) / (GAUGE_MAX - GAUGE_MIN)));
+function DialGauge({ value }) {
+  const fraction = Math.max(0, Math.min(1, (Number(value) - GAUGE_MIN) / (GAUGE_MAX - GAUGE_MIN)));
+  // Geometry of the drawing (SVG units): centre point and radius of the arc.
   const cx = 100;
   const cy = 100;
   const r = 80;
@@ -64,103 +89,81 @@ function DialGauge({ value, color }) {
     return [cx + radius * Math.cos(angle), cy - radius * Math.sin(angle)];
   };
   const arc = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
-  const ticks = Array.from({ length: 21 }, (_, i) => i / 20);
+  const ticks = Array.from({ length: 21 }, (_, i) => i / 20); // one tick per 1 %
 
   return (
-    <svg viewBox="0 0 200 112" className="w-full max-w-55" role="img" aria-label={`Purity ${value}%`}>
-      {/* Track + filled arc */}
-      <path d={arc} fill="none" stroke="#ECE6D6" strokeWidth="14" strokeLinecap="round" />
+    <svg viewBox="0 0 200 112" className="w-full max-w-56" role="img" aria-label={`Purity ${value}%`}>
+      {/* Grey track + coloured part up to the value */}
+      <path d={arc} fill="none" strokeWidth="12" strokeLinecap="round" className="stroke-slate-200" />
       <path
         d={arc}
         fill="none"
-        stroke={color}
-        strokeWidth="14"
+        strokeWidth="12"
         strokeLinecap="round"
         pathLength="100"
         strokeDasharray={`${fraction * 100} 100`}
-        style={{ transition: 'stroke-dasharray 0.6s ease, stroke 0.3s' }}
+        className="stroke-brand-sky transition-all duration-500"
       />
 
-      {/* Tick marks: major every 5 %, minor every 1 % */}
+      {/* Tick marks: long every 5 %, short every 1 % */}
       {ticks.map((f, i) => {
         const major = i % 5 === 0;
-        const [x1, y1] = pointAt(f, r - 13);
-        const [x2, y2] = pointAt(f, r - (major ? 24 : 18));
+        const [x1, y1] = pointAt(f, r - 12);
+        const [x2, y2] = pointAt(f, r - (major ? 22 : 17));
         return (
           <line
-            key={i}
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={major ? '#716B7A' : '#C9C2B3'}
+            key={f}
+            x1={x1} y1={y1} x2={x2} y2={y2}
             strokeWidth={major ? 2 : 1}
             strokeLinecap="round"
+            className={major ? 'stroke-ink-soft' : 'stroke-slate-300'}
           />
         );
       })}
 
-      {/* Scale labels */}
-      {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-        const [x, y] = pointAt(f, r - 34);
+      {GAUGE_LABELS.map((label) => {
+        const [x, y] = pointAt((label - GAUGE_MIN) / (GAUGE_MAX - GAUGE_MIN), r - 32);
         return (
-          <text key={f} x={x} y={y + 3} textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#9A93A3">
-            {GAUGE_MIN + f * (GAUGE_MAX - GAUGE_MIN)}
+          <text key={label} x={x} y={y + 3} textAnchor="middle" fontSize="9" fontWeight="700" className="fill-ink-muted">
+            {label}
           </text>
         );
       })}
 
-      {/* Needle (drawn pointing left, rotated to the value) */}
-      <g style={{ transform: `rotate(${fraction * 180}deg)`, transformOrigin: `${cx}px ${cy}px`, transition: 'transform 0.6s cubic-bezier(.3,1.4,.5,1)' }}>
-        <path d={`M ${cx} ${cy - 3.5} L ${cx - r + 30} ${cy} L ${cx} ${cy + 3.5} Z`} fill="#494354" />
+      {/* Needle: drawn pointing left, then rotated to the value */}
+      <g
+        className="transition-transform duration-500"
+        style={{ transform: `rotate(${fraction * 180}deg)`, transformOrigin: `${cx}px ${cy}px` }}
+      >
+        <path d={`M ${cx} ${cy - 3} L ${cx - r + 30} ${cy} L ${cx} ${cy + 3} Z`} className="fill-ink-body" />
       </g>
-      <circle cx={cx} cy={cy} r="8" fill="#494354" />
-      <circle cx={cx} cy={cy} r="3.5" fill={color} />
+      <circle cx={cx} cy={cy} r="7" className="fill-ink-body" />
+      <circle cx={cx} cy={cy} r="3" className="fill-brand-sky" />
     </svg>
   );
 }
 
-const ALARM_TONES = {
-  rose: {
-    box: 'bg-rose-50 border-rose-300 hover:border-rose-500',
-    lamp: 'bg-rose-500 shadow-[0_0_0_4px_rgba(244,63,94,0.18)] animate-pulse',
-    text: 'text-rose-700',
-    chip: 'bg-white border-rose-200 text-rose-700',
-    strip: 'bg-rose-500',
-  },
-  amber: {
-    box: 'bg-amber-50 border-amber-300 hover:border-amber-500',
-    lamp: 'bg-amber-500 shadow-[0_0_0_4px_rgba(245,158,11,0.18)]',
-    text: 'text-amber-700',
-    chip: 'bg-white border-amber-200 text-amber-800',
-    strip: 'bg-amber-500',
-  },
-};
-
-// One alarm register shown as a lamp: green "Normal" when 0, coloured "Risk" when any bit is set.
-// An active lamp is a button that opens the bit list in a side panel.
-function AlarmLamp({ title, value, names, tone, selected, onOpen }) {
+// One alarm register as a row: green "Normal" when 0, coloured "Risk" when any bit is set.
+// An active row is a button that opens the list of active bits beside the card.
+function AlarmLamp({ title, names, tone, selected, onOpen }) {
   const active = names.length > 0;
   const styles = ALARM_TONES[tone];
 
   const content = (
-    <div className="flex items-center gap-2.5">
-      <span className={`h-3 w-3 rounded-full shrink-0 ${active ? styles.lamp : 'bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.15)]'}`} />
-      <div className="min-w-0 flex-1 text-left">
-        <p className="text-[11.5px] font-extrabold uppercase tracking-wide text-[#3F3A4A] truncate">{title}</p>
-        <p className={`text-sm font-extrabold ${active ? styles.text : 'text-emerald-700'}`}>
-          {active ? 'Risk' : 'Normal'}
-        </p>
-      </div>
-      {/* <span className="text-[11px] font-semibold tabular-nums text-[#716B7A]" title="Raw register value">
-        {value ?? '-'}
-      </span> */}
-      {active && <LuChevronLeft className={`h-4 w-4 shrink-0 ${styles.text}`} />}
-    </div>
+    <span className="flex items-center gap-2.5">
+      <StatusDot className={active ? styles.dot : 'bg-emerald-500'} pulse={active} />
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block text-xs font-bold uppercase tracking-wide text-ink-soft">{title}</span>
+        <span className={`block text-sm font-bold ${active ? styles.text : 'text-emerald-700'}`}>
+          {active ? `Risk · ${names.length} active` : 'Normal'}
+        </span>
+      </span>
+      {active && <LuChevronLeft className={`size-4 shrink-0 ${styles.text}`} />}
+    </span>
   );
 
   if (!active) {
-    return <div className="rounded-xl border p-3 bg-white/80 border-[#E4DFD0]">{content}</div>;
+    return <div className="rounded-xl border border-line bg-white px-3 py-2.5">{content}</div>;
   }
 
   return (
@@ -169,27 +172,28 @@ function AlarmLamp({ title, value, names, tone, selected, onOpen }) {
       onClick={onOpen}
       aria-expanded={selected}
       title={`Show active ${title.toLowerCase()} bits`}
-      className={`w-full rounded-xl border p-3 transition-colors cursor-pointer ${styles.box} ${selected ? 'ring-2 ring-offset-1 ring-[#7560AD]/40' : ''}`}
+      className={`w-full rounded-xl border px-3 py-2.5 transition-colors cursor-pointer ${styles.box} ${selected ? 'ring-2 ring-brand-purple/40' : ''}`}
     >
       {content}
     </button>
   );
 }
 
-// Side panel, left of the detail card, listing the active bits of one alarm register.
+// Panel to the left of the card, listing the active bits of one alarm register.
 function AlarmBitsPanel({ title, names, tone, top, onClose }) {
   const styles = ALARM_TONES[tone];
   return (
     <aside
+      data-detail-card
       aria-label={`${title} active bits`}
       style={top ? { top, maxHeight: `calc(100vh - ${top}px - 1.5rem)` } : undefined}
-      className="pointer-events-auto fixed top-28 right-[calc(1.5rem+445px+0.75rem)] z-[1200] w-[300px] max-h-[calc(95vh-6.5rem)] flex flex-col rounded-2xl border border-[#D5DDCB]/80 bg-[#FFF9EC]/95 backdrop-blur-xl text-[#494354] shadow-[0_20px_50px_rgba(73,67,84,0.22)] animate-in slide-in-from-right-4 duration-200 overflow-hidden"
+      className="pointer-events-auto fixed top-28 right-104 z-1200 flex max-h-[80vh] w-72 flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink-body shadow-card animate-rise"
     >
-      <div className={`h-1.5 w-full shrink-0 ${styles.strip}`} />
-      <header className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#E4DFD0]">
+      <div className={`h-1 w-full shrink-0 ${styles.strip}`} />
+      <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#7560AD]">{title}</p>
-          <p className={`text-sm font-extrabold ${styles.text}`}>
+          <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">{title}</p>
+          <p className={`text-sm font-bold ${styles.text}`}>
             {names.length} active bit{names.length > 1 ? 's' : ''}
           </p>
         </div>
@@ -197,20 +201,30 @@ function AlarmBitsPanel({ title, names, tone, top, onClose }) {
           type="button"
           onClick={onClose}
           aria-label={`Close ${title} bits`}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/5 hover:bg-black/10 text-[#494354] transition-colors cursor-pointer"
+          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-soft hover:bg-black/5 cursor-pointer"
         >
-          <LuX className="h-4 w-4" />
+          <LuX className="size-4" />
         </button>
       </header>
-      <ul className="flex-1 overflow-y-auto p-3 space-y-1.5">
+      <ul className="flex-1 space-y-1.5 overflow-y-auto p-3">
         {names.map((name, i) => (
-          <li key={`${name}-${i}`} className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-bold leading-tight break-words ${styles.chip}`}>
-            <LuTriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+          <li key={`${name}-${i}`} className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold leading-tight wrap-break-word ${styles.item}`}>
+            <LuTriangleAlert className="mt-px size-3.5 shrink-0" />
             {name}
           </li>
         ))}
       </ul>
     </aside>
+  );
+}
+
+// One live value (label on top, number below).
+function MetricTile({ name, value, large = false }) {
+  return (
+    <div className="min-w-0 px-4 py-3">
+      <p className="truncate text-xs font-semibold uppercase tracking-wide text-ink-soft" title={name}>{name}</p>
+      <p className={`mt-0.5 truncate font-bold tabular-nums text-ink-body ${large ? 'text-xl' : 'text-lg'}`}>{value ?? '–'}</p>
+    </div>
   );
 }
 
@@ -224,8 +238,21 @@ const DetailCard = ({ plant, onClose, top }) => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') onClose();
     };
+    // Pressing anywhere outside the card (and its alarm-bits panel) closes it.
+    // The map handles its own clicks (pins select, empty map closes, drags do nothing),
+    // and areas marked data-keep-detail (search, filters, alert list) pick plants themselves.
+    const handlePointerDown = (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('[data-detail-card], .leaflet-container, [data-keep-detail]')) return;
+      onClose();
+    };
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
   }, [onClose]);
 
   const throttledTelemetry = useThrottledValue(
@@ -249,7 +276,7 @@ const DetailCard = ({ plant, onClose, top }) => {
       ? extractPlcTags(telemetry.rawJson)
       : {};
 
-  
+  // Split the tags: the two alarm registers, and everything else as plain values.
   let warningRaw = null;
   let shutdownRaw = null;
   const metrics = [];
@@ -267,7 +294,7 @@ const DetailCard = ({ plant, onClose, top }) => {
   const panelNames = openAlarm === 'fault' ? faultNames : openAlarm === 'warning' ? warningNames : [];
   const toggleAlarm = (kind) => setOpenAlarm(openAlarm === kind ? null : kind);
 
-  
+  // Purity gets the gauge with the next two values under it; the rest go in the Live Data grid.
   const purity = metrics.find((m) => /purity/i.test(m.name) && Number.isFinite(Number(m.value)));
   const tiles = metrics.filter((m) => m !== purity);
   const sideTiles = purity ? tiles.slice(0, 2) : [];
@@ -276,166 +303,149 @@ const DetailCard = ({ plant, onClose, top }) => {
 
   return (
     <>
-    {panelNames.length > 0 && (
-      <AlarmBitsPanel
-        title={openAlarm === 'fault' ? 'Shutdown' : 'Warning'}
-        names={panelNames}
-        tone={openAlarm === 'fault' ? 'rose' : 'amber'}
-        top={top}
-        onClose={() => setOpenAlarm(null)}
-      />
-    )}
-    <aside
-      aria-labelledby="plant-detail-title"
-      
-      style={top ? { top, height: `calc(100vh - ${top}px - 1.5rem)` } : undefined}
-      className="pointer-events-auto fixed top-28 right-6 z-[1200] w-[445px] max-w-[calc(100vw-6rem)] h-[calc(95vh-6.5rem)] flex flex-col rounded-2xl border border-[#D5DDCB]/80 bg-[#FFF9EC]/95 backdrop-blur-xl text-[#494354] shadow-[0_20px_50px_rgba(73,67,84,0.22)] animate-in slide-in-from-right-8 duration-300 overflow-hidden"
-    >
-      {/* Status strip */}
-      <div className={`h-1.5 w-full shrink-0 ${theme.strip}`} />
+      {panelNames.length > 0 && (
+        <AlarmBitsPanel
+          title={openAlarm === 'fault' ? 'Fault' : 'Warning'}
+          names={panelNames}
+          tone={openAlarm === 'fault' ? 'rose' : 'amber'}
+          top={top}
+          onClose={() => setOpenAlarm(null)}
+        />
+      )}
 
-      {/* Header */}
-      <header className="px-5 pt-4 pb-3.5 border-b border-[#E4DFD0]">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="plant-detail-title" className="text-xl font-extrabold tracking-tight text-[#494354] truncate">
-              {plant.name}
-            </h2>
-            {plant.location && (
-              <p className="mt-0.5 flex items-center gap-1 text-xs font-medium text-[#716B7A] truncate">
-                <LuMapPin className="h-3.5 w-3.5 shrink-0" />
-                {plant.location}
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close plant details"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-black/5 hover:bg-black/10 text-[#494354] transition-colors cursor-pointer"
-          >
-            <LuX className="h-4 w-4" />
-          </button>
-        </div>
+      {/* Height follows the content, up to the bottom of the screen (then the body scrolls). */}
+      <aside
+        data-detail-card
+        aria-labelledby="plant-detail-title"
+        style={top ? { top, maxHeight: `calc(100vh - ${top}px - 1.5rem)` } : undefined}
+        className="pointer-events-auto fixed top-28 right-6 z-1200 flex max-h-[80vh] w-96 max-w-[calc(100vw-3rem)] flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink-body shadow-card animate-rise"
+      >
+        {/* Status colour strip */}
+        <div className={`h-1 w-full shrink-0 ${theme.strip}`} />
 
-        <div className="mt-3 flex items-center justify-between gap-2">
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${theme.pill}`}>
-            <span className={`h-2 w-2 rounded-full ${theme.dot}`} />
-            {theme.label}
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#716B7A]">
-            <LuClock className="h-3.5 w-3.5" />
-            {plant.lastSeenText || 'Waiting for data...'}
-          </span>
-        </div>
-      </header>
-
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-        {/* Communication lost */}
-        {isOffline && plant.faultReason && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-100 p-3 text-xs text-slate-700">
-            <LuWifiOff className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-            <div>
-              <p className="font-bold">Communication Lost</p>
-              <p className="mt-0.5 text-[11px]">{plant.faultReason}</p>
-              {hasData && <p className="mt-0.5 text-[11px] opacity-80">Values below are the last received.</p>}
+        {/* Header: name, location, status, last update */}
+        <header className="border-b border-line px-5 pb-4 pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 id="plant-detail-title" className="truncate text-xl font-bold tracking-tight">{plant.name}</h2>
+              {plant.location && (
+                <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-ink-soft">
+                  <LuMapPin className="size-3.5 shrink-0" />
+                  {plant.location}
+                </p>
+              )}
             </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close plant details"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-soft hover:bg-black/5 cursor-pointer"
+            >
+              <LuX className="size-4" />
+            </button>
           </div>
-        )}
 
-        {!hasData ? (
-          <div className="rounded-xl border border-dashed border-[#D5DDCB] bg-white/60 p-6 text-center">
-            <p className="text-xs font-bold text-[#494354]">
-              {isOffline && plant.faultReason ? 'No Data Received' : 'Waiting for Live MQTT Data...'}
-            </p>
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <span className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold uppercase ${theme.chip}`}>
+              <StatusDot className={theme.dot} pulse={theme.pulse} />
+              {theme.label}
+            </span>
+            <span className="flex items-center gap-1 text-xs text-ink-soft">
+              <LuClock className="size-3.5" />
+              {plant.lastSeenText || 'Waiting for data…'}
+            </span>
           </div>
-        ) : (
-          <div className={`space-y-4 ${isOffline ? 'opacity-60 grayscale-[40%]' : ''}`}>
-            {/* Alarm lamps */}
-            {hasAlarmTags && (
-              <section className="space-y-2">
-                <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#7560AD]">
-                  <LuTriangleAlert className="h-3.5 w-3.5" />
-                  Alarms
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
-                  <AlarmLamp
-                    title="Fault"
-                    value={shutdownRaw}
-                    names={faultNames}
-                    tone="rose"
-                    selected={openAlarm === 'fault'}
-                    onOpen={() => toggleAlarm('fault')}
-                  />
-                  <AlarmLamp
-                    title="Warning"
-                    value={warningRaw}
-                    names={warningNames}
-                    tone="amber"
-                    selected={openAlarm === 'warning'}
-                    onOpen={() => toggleAlarm('warning')}
-                  />
-                </div>
-                {hasActiveAlarm && plant.vncIp && (
-                  <p className="flex items-center gap-2 rounded-xl border border-[#D5DDCB] bg-white/85 px-3 py-2 text-xs font-bold text-[#494354]">
-                    <LuMonitor className="h-4 w-4 shrink-0 text-[#7560AD]" />
-                    Check your HMI on VNC IP is {plant.vncIp}
-                  </p>
-                )}
-              </section>
-            )}
+        </header>
 
-            {/* Purity gauge + key values */}
-            {purity && (
-              <section className="overflow-hidden rounded-2xl border border-[#E4DFD0] bg-white/85 shadow-sm">
-                <div className="flex flex-col items-center px-4 pt-4">
-                  <p className="text-[13px] font-extrabold uppercase tracking-[0.14em] text-[#3F3A4A]">{purity.name}</p>
-                  <DialGauge value={purity.value} color={theme.ring} />
-                  <p className="-mt-1 pb-3 flex items-baseline gap-1">
-                    <span className="text-4xl font-extrabold tabular-nums tracking-tight text-[#494354]">{purity.value}</span>
-                    <span className="text-lg font-bold text-[#716B7A]">%</span>
-                  </p>
-                </div>
+        {/* Body (scrolls when it is taller than the screen) */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {isOffline && plant.faultReason && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-100 p-3 text-xs text-slate-700">
+              <LuWifiOff className="mt-0.5 size-4 shrink-0 text-slate-500" />
+              <div>
+                <p className="font-bold">Communication lost</p>
+                <p className="mt-0.5">{plant.faultReason}</p>
+                {hasData && <p className="mt-0.5 opacity-80">Values below are the last received.</p>}
+              </div>
+            </div>
+          )}
 
-                {sideTiles.length > 0 && (
-                  <div className="grid grid-cols-2 divide-x divide-[#E4DFD0] border-t border-[#E4DFD0] bg-[#FBF7EE]">
-                    {sideTiles.map((m) => (
-                      <div key={m.name} className="min-w-0 px-4 py-3 text-center">
-                        <p className="text-[11.5px] font-extrabold uppercase tracking-wide text-[#3F3A4A] truncate" title={m.name}>
-                          {m.name}
-                        </p>
-                        <p className="mt-0.5 text-xl font-extrabold tabular-nums text-[#494354] truncate">{m.value ?? '-'}</p>
+          {!hasData ? (
+            <div className="rounded-xl border border-dashed border-line bg-white p-6 text-center text-xs font-semibold text-ink-soft">
+              {isOffline && plant.faultReason ? 'No data received' : 'Waiting for live data…'}
+            </div>
+          ) : (
+            <div className={`space-y-5 ${isOffline ? 'opacity-60 grayscale' : ''}`}>
+              {hasAlarmTags && (
+                <section className="space-y-2">
+                  <SectionTitle>Alarms</SectionTitle>
+                  <div className="grid grid-cols-2 gap-2">
+                    <AlarmLamp
+                      title="Fault"
+                      names={faultNames}
+                      tone="rose"
+                      selected={openAlarm === 'fault'}
+                      onOpen={() => toggleAlarm('fault')}
+                    />
+                    <AlarmLamp
+                      title="Warning"
+                      names={warningNames}
+                      tone="amber"
+                      selected={openAlarm === 'warning'}
+                      onOpen={() => toggleAlarm('warning')}
+                    />
+                  </div>
+                  {hasActiveAlarm && plant.vncIp && (
+                    <p className="flex items-center gap-2 rounded-xl border border-brand-sky/30 bg-brand-sky/10 px-3 py-2 text-xs text-brand-navy">
+                      <LuMonitor className="size-4 shrink-0" />
+                      <span>
+                        Check your HMI on VNC IP <span className="font-bold tabular-nums">{plant.vncIp}</span>
+                      </span>
+                    </p>
+                  )}
+                </section>
+              )}
+
+              {purity && (
+                <section className="overflow-hidden rounded-xl border border-line bg-white">
+                  <div className="flex flex-col items-center px-4 pt-4">
+                    <SectionTitle>{purity.name}</SectionTitle>
+                    <DialGauge value={purity.value} />
+                    <p className="-mt-1 flex items-baseline gap-1 pb-3">
+                      <span className="text-4xl font-bold tabular-nums tracking-tight">{purity.value}</span>
+                      <span className="text-lg font-semibold text-ink-soft">%</span>
+                    </p>
+                  </div>
+
+                  {sideTiles.length > 0 && (
+                    <div className="grid grid-cols-2 divide-x divide-line border-t border-line text-center">
+                      {sideTiles.map((m) => (
+                        <MetricTile key={m.name} name={m.name} value={m.value} large />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {gridTiles.length > 0 && (
+                <section className="space-y-2">
+                  <SectionTitle>Live data</SectionTitle>
+                  <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-line bg-white">
+                    {gridTiles.map((m, i) => (
+                      <div
+                        key={m.name}
+                        className={`${i % 2 === 1 ? 'border-l border-line' : ''} ${i >= 2 ? 'border-t border-line' : ''}`}
+                      >
+                        <MetricTile name={m.name} value={m.value} />
                       </div>
                     ))}
                   </div>
-                )}
-              </section>
-            )}
-
-            {/* Other live values */}
-            {gridTiles.length > 0 && (
-              <section className="space-y-2">
-                <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#7560AD]">
-                  <span className={`h-2 w-2 rounded-full ${theme.dot}`} />
-                  Live Data
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
-                  {gridTiles.map((m) => (
-                    <div key={m.name} className="min-w-0 rounded-xl border border-[#E4DFD0] bg-white/85 px-3 py-2.5 shadow-2xs">
-                      <p className="text-[11.5px] font-extrabold uppercase tracking-wide text-[#3F3A4A] truncate" title={m.name}>
-                        {m.name}
-                      </p>
-                      <p className="mt-0.5 text-lg font-extrabold tabular-nums text-[#494354] truncate">{m.value ?? '-'}</p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
-      </div>
-    </aside>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
     </>
   );
 };

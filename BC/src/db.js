@@ -1,8 +1,7 @@
 import 'dotenv/config';
-import fs from 'node:fs';
-import mysql from 'mysql2/promise';
+import odbc from 'odbc';
 
-for (const key of ['DB_HOST', 'DB_USER', 'DB_NAME']) {
+for (const key of ['DB_DSN', 'DB_USER', 'DB_NAME']) {
   if (!process.env[key]) {
     throw new Error(`Missing configuration: ${key}`);
   }
@@ -12,29 +11,46 @@ if (process.env.DB_PASSWORD === undefined) {
   throw new Error('Missing configuration: DB_PASSWORD');
 }
 
-// TLS is required by TiDB Cloud. DB_SSL=true turns it on (verified against the
-// system CA store, or DB_SSL_CA if given). Local MySQL keeps working with it unset.
-const ssl =
-  process.env.DB_SSL === 'true'
-    ? {
-        minVersion: 'TLSv1.2',
-        rejectUnauthorized: true,
-        ...(process.env.DB_SSL_CA ? { ca: fs.readFileSync(process.env.DB_SSL_CA) } : {}),
-      }
-    : undefined;
+const connectionString =
+  process.env.DB_CONNECTION_STRING ||
+  `DSN=${process.env.DB_DSN};UID=${process.env.DB_USER};PWD=${process.env.DB_PASSWORD};Database=${process.env.DB_NAME};`;
 
-export const db = mysql.createPool({
-  ssl,
-  host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT),
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
+let poolInstance = null;
 
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 100,
-  connectTimeout: 10000,
-  timezone: 'Z',
-  charset: 'utf8mb4',
-});
+async function getPool() {
+  if (!poolInstance) {
+    poolInstance = await odbc.pool({
+      connectionString,
+      initialSize: 2,
+      incrementSize: 2,
+      maxSize: 10,
+      loginTimeout: 10,
+      connectionTimeout: 10,
+    });
+  }
+  return poolInstance;
+}
+
+function formatParam(val) {
+  if (val === undefined || val === null) return null;
+  if (val instanceof Date) {
+    
+    return val.toISOString().replace('T', ' ').replace('Z', '');
+  }
+  return val;
+}
+
+export const db = {
+  async query(sql, params = []) {
+    const pool = await getPool();
+    const cleanParams = params.map(formatParam);
+    return pool.query(sql, cleanParams);
+  },
+
+  async end() {
+    if (poolInstance) {
+      await poolInstance.close();
+      poolInstance = null;
+    }
+  },
+};

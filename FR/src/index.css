@@ -1,1 +1,62 @@
 @import "tailwindcss";
+
+/*
+  Design tokens. Each one becomes a Tailwind class, for example:
+    --color-brand-navy  ->  bg-brand-navy, text-brand-navy, border-brand-navy ...
+    --shadow-card       ->  shadow-card
+    --animate-float     ->  animate-float
+  Change a colour here and every page using it updates.
+*/
+@theme {
+  /* Brand (from the Zenox logo) */
+  --color-brand-navy: #1D4A6E;
+  --color-brand-sky: #03A6D3;
+  --color-brand-purple: #7560AD;
+  --color-brand-purple-dark: #645094; /* hover */
+  --color-brand-lilac: #A996E0;
+  --color-brand-night: #0B2539; /* dark panel background */
+
+  /* Page surfaces and text */
+  --color-page: #EDF3E4;
+  --color-line: #D5DDCB;
+  --color-card: #FFF9EC; /* cards and tables on the light pages */
+  --color-ink-body: #494354; /* main text on the light pages */
+  --color-ink: #2E2A36;
+  --color-ink-soft: #716B7A;
+  --color-ink-muted: #9A93A5;
+
+  /* Shadows */
+  --shadow-card: 0 24px 60px rgb(29 74 110 / 0.14);
+  --shadow-glow: 0 20px 60px rgb(3 166 211 / 0.25);
+
+  /* Animations */
+  --animate-float: float 7s ease-in-out infinite;
+  --animate-rise: rise 0.6s ease-out both;
+
+  @keyframes float {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-10px); }
+  }
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+/* Faint square grid, like a blueprint. Use as: className="bg-blueprint" */
+@utility bg-blueprint {
+  background-image:
+    linear-gradient(white 1px, transparent 1px),
+    linear-gradient(90deg, white 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* The app is exactly one screen tall; only inner areas (e.g. the All Plants list) scroll. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}

@@ -116,7 +116,11 @@ export function createPlantsRouter(io) {
         vncIp: vncIp != null ? String(vncIp).trim() || null : null,
       });
     } catch (err) {
-      if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });
+      if (err.statusCode === 400) return res.status(400).json({ message: err.message });
+      const isDup =
+        err.code === 'ER_DUP_ENTRY' ||
+        err.odbcErrors?.some((e) => e.code === 2627 || e.code === 2601);
+      if (isDup) return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });
       throw err;
     }
 
@@ -148,7 +152,11 @@ export function createPlantsRouter(io) {
         vncIp: vncIp != null ? String(vncIp).trim() || null : null,
       });
     } catch (err) {
-      if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });
+      if (err.statusCode === 400) return res.status(400).json({ message: err.message });
+      const isDup =
+        err.code === 'ER_DUP_ENTRY' ||
+        err.odbcErrors?.some((e) => e.code === 2627 || e.code === 2601);
+      if (isDup) return res.status(409).json({ message: DUPLICATE_TOPIC_MESSAGE });
       throw err;
     }
 

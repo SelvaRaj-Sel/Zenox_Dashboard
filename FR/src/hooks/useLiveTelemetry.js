@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { io } from 'socket.io-client';
+import { getToken, signalSignedOut } from '../api/auth';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL;
 
@@ -12,9 +13,21 @@ export function getSocket() {
       autoConnect: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 2000,
+      // The backend only accepts signed-in sockets (read fresh on every reconnect).
+      auth: (sendAuth) => sendAuth({ token: getToken() }),
+    });
+    // The backend refused the token (expired or invalid): go back to the login page.
+    socketInstance.on('connect_error', (error) => {
+      if (error.message === 'unauthorized') signalSignedOut();
     });
   }
   return socketInstance;
+}
+
+/** Closes the live connection (on sign-out), so the next sign-in starts a fresh one. */
+export function closeSocket() {
+  socketInstance?.disconnect();
+  socketInstance = null;
 }
 
 function isPrintableAscii(code) {

@@ -148,7 +148,7 @@ const AllPlants = ({ plants = NO_PLANTS, onAddPlant, onRemovePlant, onEditPlant 
   };
 
   return (
-    <div className="h-full bg-[#EDF3E4] text-[#494354] p-8 overflow-y-auto">
+    <div className="h-full bg-[#EDF3E4] text-[#494354] p-8 pt-20 overflow-y-auto">
       {/* Top Header Section */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6">
         <div>

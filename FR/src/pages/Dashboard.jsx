@@ -3,11 +3,11 @@ import { AttributionControl, MapContainer, TileLayer, Marker, ZoomControl, useMa
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import smartfixLogo from '../assets/smartfix_logo_cropped.png';
-import { LuSearch, LuArrowRight } from 'react-icons/lu';
+import '../styles/dashboard-map.css';
+import { LuSearch, LuArrowRight, LuChevronDown, LuTriangleAlert } from 'react-icons/lu';
 import DetailCard from '../components/DetailCard';
 
-// Live status/telemetry per plant is computed once in App.jsx (hooks/useLivePlants.js)
-// and passed in as `plants`, so Dashboard and All Plants always show the same status.
+
 
 const WORLD_BOUNDS =L.latLngBounds(
   [-85.0511287798, -180],
@@ -60,26 +60,54 @@ function MapFlyController({ targetCoord }) {
   return null;
 }
 
-// On first load (after a page refresh), fit the map so every saved pin is visible.
-function FitAllPins({ coords }) {
+
+// The Dashboard stays mounted while other pages are open (just hidden), so the map
+// is never rebuilt. This component:
+//   - tells Leaflet to re-measure the map when the Dashboard becomes visible again
+//   - smoothly zooms to the filtered plants whenever the status filter changes
+function MapFilterView({ visible, filter, coords }) {
+  const map = useMap();
+  const lastFilterRef = useRef(filter);
+
+  useEffect(() => {
+    if (visible) map.invalidateSize({ animate: false });
+  }, [visible, map]);
+
+  useEffect(() => {
+    if (lastFilterRef.current === filter) return; // only react to a change, not to live updates
+    lastFilterRef.current = filter;
+    if (coords.length === 0) return;
+
+    map.invalidateSize({ animate: false });
+    if (coords.length === 1) {
+      map.flyTo(coords[0], 10, { duration: 0.8 });
+    } else {
+      map.flyToBounds(coords, { padding: [60, 60], maxZoom: 12, duration: 0.8 });
+    }
+  }, [filter, coords, map]);
+
+  return null;
+}
+
+function FitAllPins({ coords, visible }) {
   const map = useMap();
   const fittedRef = useRef(false);
 
   useEffect(() => {
-    if (fittedRef.current || coords.length === 0) return;
+    // Wait until the map is on screen: a hidden map has no size to fit into.
+    if (!visible || fittedRef.current || coords.length === 0) return;
     fittedRef.current = true;
     if (coords.length === 1) {
       map.setView(coords[0], 10, { animate: false });
     } else {
       map.fitBounds(coords, { padding: [60, 60], maxZoom: 12, animate: false });
     }
-  }, [coords, map]);
+  }, [coords, map, visible]);
 
   return null;
 }
 
-// "Designed & developed by <logo>" box, placed just left of the OpenStreetMap attribution box
-// (same row, separate boxes) in the map's bottom-right corner.
+
 function CreditControl() {
   const map = useMap();
 
@@ -111,6 +139,12 @@ function CreditControl() {
 function ZoomWatcher({ onZoom }) {
   const map = useMapEvents({ zoomend: () => onZoom(map.getZoom()) });
   useEffect(() => onZoom(map.getZoom()), [map, onZoom]);
+  return null;
+}
+
+// Clicking empty map space (not a pin, not a drag) closes the detail card.
+function MapClickCloser({ onMapClick }) {
+  useMapEvents({ click: onMapClick });
   return null;
 }
 
@@ -250,16 +284,12 @@ function PlantPickItem({ plant, active, onPick, onHover }) {
   );
 }
 
-const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
+const Dashboard = ({ plants: plantList = EMPTY_PLANTS, statusFilter = 'ALL', onStatusFilterChange, visible = true }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [activeSuggestion, setActiveSuggestion] = useState(-1);
-  const [statusListOpen, setStatusListOpen] = useState(false);
 
-  // The device strip under the pills stays open while the user works with the map or the
-  // detail card; clicking the active pill again closes it.
-  // The detail card is placed just below the top-right panel (search + pills + device strip),
-  // so the strip never covers the card.
+
   const topRightRef = useRef(null);
   const [cardTop, setCardTop] = useState(112);
   useEffect(() => {
@@ -276,43 +306,38 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
     };
   }, []);
   const [selectedId, setSelectedId] = useState(null);
-  const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'ONLINE' | 'FAULT' | 'WARNING' | 'OFFLINE'
+  // statusFilter ('ALL' | 'FAULT' | 'WARNING' | 'OFFLINE') is chosen with the chips in the navbar (owned by App.jsx).
   const [flyCoord, setFlyCoord] = useState(null);
   const [mapZoom, setMapZoom] = useState(parseInt(import.meta.env.VITE_MAP_DEFAULT_ZOOM, 10) || 7);
   const markerLook = markerLookForZoom(mapZoom);
 
-  // Derived counts for filters and KPI cards
-  const counts = useMemo(() => {
-    const total = plantList.length;
-    const online = plantList.filter((p) => p.status === 'online').length;
-    const fault = plantList.filter((p) => p.status === 'fault').length;
-    const warning = plantList.filter((p) => p.status === 'warning').length;
-    const offline = plantList.filter((p) => p.status === 'offline').length;
-    return { total, online, fault, warning, offline };
-  }, [plantList]);
 
 
-  const activeFaultPlant = useMemo(() => {
-    return (
-      plantList.find((p) => p.status === 'fault') ||
-      plantList.find((p) => p.status === 'warning') ||
-      null
-    );
-  }, [plantList]);
-  const tickerIsWarning = activeFaultPlant?.status === 'warning';
-  const tickerCount = tickerIsWarning ? counts.warning : counts.fault;
-  const tickerLabel = tickerIsWarning ? 'Warning' : 'Fault';
+  // Every plant with a fault or warning, faults first, for the bottom-left alert list.
+  const alertPlants = useMemo(
+    () =>
+      plantList
+        .filter((p) => p.status === 'fault' || p.status === 'warning')
+        .sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === 'fault' ? -1 : 1)),
+    [plantList]
+  );
+  const [openAlertId, setOpenAlertId] = useState(null); // alert line whose reason is expanded
 
 
   const filteredPlants = useMemo(() => {
     return plantList.filter((plant) => {
-      if (statusFilter === 'ONLINE') return plant.status === 'online';
       if (statusFilter === 'FAULT') return plant.status === 'fault';
       if (statusFilter === 'WARNING') return plant.status === 'warning';
       if (statusFilter === 'OFFLINE') return plant.status === 'offline';
       return true;
     });
   }, [plantList, statusFilter]);
+
+  // Map positions of the filtered plants, for zooming to them when the filter changes.
+  const filteredPinCoords = useMemo(
+    () => filteredPlants.filter((plant) => plant.coords).map((plant) => plant.coords),
+    [filteredPlants]
+  );
 
 
   const searchSuggestions = useMemo(() => {
@@ -353,20 +378,11 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
     setSuggestionsOpen(false);
     setActiveSuggestion(-1);
 
-    if (!filteredPlants.some((p) => p.id === plant.id)) setStatusFilter('ALL');
+    if (!filteredPlants.some((p) => p.id === plant.id)) onStatusFilterChange?.('ALL');
     setSelectedId(plant.id);
     if (plant.coords) setFlyCoord(plant.coords);
   };
 
-
-  const handlePillClick = (filter) => {
-    if (filter === statusFilter) {
-      setStatusListOpen((open) => !open);
-    } else {
-      setStatusFilter(filter);
-      setStatusListOpen(true);
-    }
-  };
 
   const handleStatusListSelect = (plant) => {
     setSelectedId(plant.id);
@@ -402,191 +418,81 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
   };
 
   return (
-    <div className="relative w-full h-screen overflow-hidden bg-[#EAEFE6]">
-      <style>{`
-        .leaflet-container {
-          width: 100%;
-          height: 100%;
-          font-family: inherit;
-          background: #e5e5e5;
-        }
-        /* Muted grayscale filter to make standard OpenStreetMap elegant and low-contrast so green/red pins stand out */
-        .industrial-muted-tiles .leaflet-tile {
-           filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(90%) saturate(30%);
-        }
-        .dashboard-map .leaflet-control-attribution {
-          background: rgba(255, 249, 236, 0.9);
-          color: #716B7A;
-          font-size: 10px;
-          height: 28px;
-          padding: 0 8px;
-          border-radius: 8px 0 0 0;
-          display: flex;
-          align-items: center;
-          line-height: 1;
-        }
-        .dashboard-map .leaflet-control-attribution a {
-          color: #645094;
-        }
-        /* Soft blink for fault / warning pins: the pin only dims slightly
-           (opacity 1 -> 0.6) so its red / amber colour stays visible.
-           Fault blinks a little faster than warning. */
-        /* Status pin markers */
-        .custom-plant-pin-marker { background: transparent; border: none; }
-        .plant-pin-wrap { position: relative; cursor: pointer; }
-        .plant-pin {
-          position: relative;
-          transform-origin: 50% 100%;
-          transition: transform 150ms ease;
-        }
-        .plant-pin-wrap:hover .plant-pin { transform: translateY(-3px) scale(1.15); }
-        .dashboard-map .leaflet-control.map-credit {
-          clear: none; /* same row as the attribution box, to its left */
-          margin: 0 6px 0 0;
-          height: 28px;
-          padding: 0 10px;
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          background: rgba(255, 249, 236, 0.9);
-          border-radius: 8px 8px 0 0;
-          font-size: 10px;
-          font-weight: 600;
-          color: #494354;
-          line-height: 1;
-          white-space: nowrap;
-        }
-        .map-credit-logo {
-          height: 18px; /* cropped logo, width follows its own ratio (no stretching) */
-          width: auto;
-          display: block;
-        }
-        .plant-dot {
-          display: block;
-          border-radius: 9999px;
-          box-sizing: border-box;
-          cursor: pointer;
-          transition: transform 150ms ease;
-        }
-        .plant-dot:hover { transform: scale(1.4); }
-        .plant-pin-halo {
-          position: absolute;
-          border-radius: 9999px;
-          pointer-events: none;
-        }
-        @keyframes pin-blink {
-          0%, 100% { opacity: 1; }
-          70% { opacity: 0.7; }
-        }
-        .pin-blink-fault {
-          animation: pin-blink 1.2s ease-in-out infinite;
-        }
-        .pin-blink-warning {
-          animation: pin-blink 1.8s ease-in-out infinite;
-        }
-      `}</style>
+    <div className="relative w-full h-full overflow-hidden bg-[#EAEFE6]">
 
-      {/* Floating Top Bar (Controls, Stats, Search & Filter Pills) */}
-      <div className="absolute top-5 left-6 right-6 z-[1000] flex flex-col md:flex-row items-stretch md:items-start justify-between gap-4 pointer-events-none">
+      
+      <div data-keep-detail className="absolute top-[4.75rem] left-6 right-6 z-[1000] flex flex-col md:flex-row items-stretch md:items-start justify-between gap-4 pointer-events-none">
 
-        {/* 1. TOP-LEFT KPI CARD (Fixed Labels & Logical Hierarchy) */}
-        <div className="pointer-events-auto bg-[#FFF9EC]/95 backdrop-blur-md border border-[#D5DDCB] shadow-xl rounded-2xl px-5 py-3.5 flex flex-wrap items-center gap-6">
-          <div className="flex items-center gap-3">
-            <div>
-              <h1 className="font-bold text-base text-[#494354] tracking-tight">Live Plant</h1>
-              <p className="text-xs text-[#716B7A] font-semibold flex items-center gap-1.5 mt-0.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>Online:</span>
-                <span className="text-[#494354] font-bold">{counts.online} / {counts.total}</span>
-              </p>
-            </div>
+        
+        
+        {alertPlants.length > 0 && (
+        <div className="pointer-events-auto shrink-0 w-65 max-w-full flex flex-col max-h-[45vh] rounded-2xl border border-[#D5DDCB] bg-[#FFF9EC]/95 backdrop-blur-md text-[#494354] shadow-xl overflow-hidden">
+          <div className="flex items-center gap-2 px-4 py-2.5 border-b border-[#E4DFD0] text-xs font-extrabold uppercase tracking-wide">
+            <LuTriangleAlert className="h-4 w-4 text-rose-600" />
+            <span className="text-[#3F3A4A]">Alerts</span>
+            {/* <span className="ml-auto flex items-center gap-2 normal-case tracking-normal">
+              {counts.fault > 0 && <span className="text-rose-700">{counts.fault} Fault{counts.fault > 1 ? 's' : ''}</span>}
+              {counts.warning > 0 && <span className="text-amber-700">{counts.warning} Warning{counts.warning > 1 ? 's' : ''}</span>}
+            </span> */}
           </div>
 
-          <div className="flex items-center gap-5 pl-5 border-l border-[#D5DDCB]">
-           {counts.warning > 0 && (
-              <div className="hidden sm:block">
-                <span className="text-[10px] font-bold text-amber-600 uppercase tracking-wider block">Warnings</span>
-                <span className="text-base font-extrabold text-amber-600 tracking-tight">{counts.warning} Alert</span>
-              </div>
-            )}
+          <ul className="overflow-y-auto divide-y divide-[#E4DFD0]">
+            {alertPlants.map((plant) => {
+              const isFault = plant.status === 'fault';
+              const isOpen = openAlertId === plant.id;
+              const reasons = isFault
+                ? [...(plant.activeFaults || []), ...(plant.activeWarnings || [])]
+                : plant.activeWarnings || [];
+              return (
+                <li key={plant.id}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenAlertId(isOpen ? null : plant.id)}
+                    aria-expanded={isOpen}
+                    className="w-full flex items-center gap-2.5 px-4 py-2.5 text-left text-xs hover:bg-[#DDD3EE]/35 transition-colors cursor-pointer"
+                  >
+                    <span className="relative flex h-2.5 w-2 shrink-0">
+                      <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isFault ? 'bg-rose-400' : 'bg-amber-400'}`} />
+                      <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${isFault ? 'bg-rose-600' : 'bg-amber-500'}`} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-bold text-[#3F3A4A]">{plant.name}</span>
+                    <span className={`shrink-0 text-[10px] font-extrabold uppercase ${isFault ? 'text-rose-700' : 'text-amber-700'}`}>
+                      {isFault ? 'Fault' : 'Warning'}
+                    </span>
+                    <LuChevronDown className={`h-4 w-4 shrink-0 text-[#716B7A] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                  </button>
 
-            {counts.fault > 0 && (
-              <div className="hidden sm:block">
-                <span className="text-[10px] font-bold text-rose-600 uppercase tracking-wider block">Faults</span>
-                <span className="text-base font-extrabold text-rose-600 tracking-tight">{counts.fault} Alert</span>
-              </div>
-            )}
-          </div>
+                  {isOpen && (
+                    <div className="px-4 pb-3 pl-6 text-[11px]">
+                      {reasons.length > 0 ? (
+                        <ul className="space-y-1">
+                          {reasons.map((reason, i) => (
+                            <li key={`${reason}-${i}`} className={`font-semibold ${isFault && i < (plant.activeFaults || []).length ? 'text-rose-700' : 'text-amber-700'}`}>
+                              • {reason}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="font-semibold text-[#716B7A]">{plant.faultReason || 'No details'}</p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleAlertClick(plant)}
+                        className="mt-2 inline-flex items-center gap-1 font-bold text-[#7560AD] hover:underline cursor-pointer"
+                      >
+                        Locate on map <LuArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
+      )}
 
-        {/* TOP-RIGHT: Search Bar & 5. Filter Pills */}
-        <div ref={topRightRef} className="pointer-events-auto flex flex-col items-end gap-2 w-full md:w-auto">
-          {/* 5. Filter Chips / Pills: click filters the map and lists the devices in that status */}
-          <div className="bg-[#FFF9EC]/90 backdrop-blur-md border border-[#D5DDCB] shadow-md rounded-xl flex flex-col">
-          <div className="p-1 flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => handlePillClick('ALL')}
-              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer ${
-                statusFilter === 'ALL'
-                  ? 'bg-[#7560AD] text-white shadow-sm'
-                  : 'text-[#494354] hover:bg-black/5'
-              }`}
-            >
-              All ({counts.total})
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('ONLINE')}
-              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-                statusFilter === 'ONLINE'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-emerald-700 hover:bg-emerald-50'
-              }`}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-              Online ({counts.online})
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('FAULT')}
-              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-                statusFilter === 'FAULT'
-                  ? 'bg-rose-600 text-white shadow-sm'
-                  : 'text-rose-700 hover:bg-rose-50'
-              }`}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping"></span>
-              Fault ({counts.fault})
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('WARNING')}
-              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-                statusFilter === 'WARNING'
-                  ? 'bg-amber-500 text-white shadow-sm'
-                  : 'text-amber-700 hover:bg-amber-50'
-              }`}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-              Warning ({counts.warning})
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('OFFLINE')}
-              className={`px-2 py-1 text-[14px] font-bold rounded-lg transition-all cursor-pointer ${
-                statusFilter === 'OFFLINE'
-                  ? 'bg-slate-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Offline ({counts.offline})
-            </button>
-          </div>
-
-         
-          </div>
-          
+        {/* TOP-RIGHT: search bar (the status filter chips are in the navbar) */}
+        <div ref={topRightRef} className="pointer-events-auto flex flex-col items-end gap-2 w-full md:w-96 md:ml-auto">
           {/* Search Input Box with suggestion list (does not filter the map) */}
           <div className="relative w-full">
             <div className="bg-[#FFF9EC]/95 backdrop-blur-md border border-[#D5DDCB] shadow-xl rounded-2xl px-4 py-2.5 flex items-center gap-3 w-full">
@@ -654,50 +560,14 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
           
         </div>
       </div>
-
-      {/* 4. Bottom / Floating Live Alert Ticker (MQTT Faults) */}
-      {activeFaultPlant && (
-        <div className="absolute bottom-6 left-6 z-[1000] pointer-events-auto">
-          <div
-            onClick={() => handleAlertClick(activeFaultPlant)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleAlertClick(activeFaultPlant);
-            }}
-            className={`group flex items-center gap-3 bg-[#FFF9EC]/95 backdrop-blur-md border text-[#494354] px-4 py-2.5 rounded-2xl shadow-xl transition-all cursor-pointer ${
-              tickerIsWarning ? 'border-amber-300 hover:border-amber-500' : 'border-rose-300 hover:border-rose-500'
-            }`}
-          >
-            <span className="flex h-3 w-3 relative">
-              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${tickerIsWarning ? 'bg-amber-400' : 'bg-rose-400'}`}></span>
-              <span className={`relative inline-flex rounded-full h-3 w-3 ${tickerIsWarning ? 'bg-amber-500' : 'bg-rose-600'}`}></span>
-            </span>
-
-            <div className="flex items-center gap-2 text-xs">
-              <span className={`font-extrabold uppercase tracking-wide ${tickerIsWarning ? 'text-amber-700' : 'text-rose-700'}`}>
-                ⚠️ {tickerCount} {tickerLabel}{tickerCount > 1 ? 's' : ''}:
-              </span>
-              <span className="font-bold text-[#494354]">{activeFaultPlant.name}</span>
-              <span className="text-[#716B7A] hidden sm:inline">
-                — {activeFaultPlant.faultReason}
-              </span>
-            </div>
-
-            <span className="text-xs font-bold text-[#7560AD] flex items-center gap-1 group-hover:translate-x-1 transition-transform pl-1">
-              Locate <LuArrowRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        </div>
-      )}
-
+      
       {/* 3. Map Container with CartoDB Positron Muted Tiles for High Marker Contrast */}
       <MapContainer
         center={[
-          parseFloat(import.meta.env.VITE_MAP_DEFAULT_LAT) || 11.1271,
-          parseFloat(import.meta.env.VITE_MAP_DEFAULT_LNG) || 78.6569,
+          parseFloat(import.meta.env.VITE_MAP_DEFAULT_LAT),
+          parseFloat(import.meta.env.VITE_MAP_DEFAULT_LNG),
         ]}
-        zoom={parseInt(import.meta.env.VITE_MAP_DEFAULT_ZOOM, 10) || 7}
+        zoom={parseInt(import.meta.env.VITE_MAP_DEFAULT_ZOOM, 10)}
         maxZoom={19}
         worldCopyJump={true}
         zoomControl={false}
@@ -705,11 +575,14 @@ const Dashboard = ({ plants: plantList = EMPTY_PLANTS }) => {
         className="dashboard-map w-full h-full z-0"
       >
         <WorldMapLimits />
-        <FitAllPins coords={allPinCoords} />
+        <FitAllPins coords={allPinCoords} visible={visible} />
+        <MapFilterView visible={visible} filter={statusFilter} coords={filteredPinCoords} />
         <ZoomWatcher onZoom={setMapZoom} />
+        <MapClickCloser onMapClick={() => setSelectedId(null)} />
         <MapFlyController targetCoord={flyCoord} />
         <AttributionControl position="bottomright" prefix={false} />
         <CreditControl />
+       
         <ZoomControl position="bottomright" />
 
     
